@@ -63,6 +63,12 @@ type doltSQLProvider struct {
 	// eventsJournalEnabled activates the durable events journal for THIS
 	// provider instance only. See SetEventsJournalEnabled.
 	eventsJournalEnabled atomic.Bool
+	// killDB is a dedicated lazy control pool opened against the same endpoint
+	// as db, used solely to send KILL QUERY <connID> when a transaction's
+	// context is canceled. Keeping it separate from db avoids deadlocking if
+	// the main pool is saturated at MaxOpenConns, and sql.Open dials nothing
+	// until a cancel actually happens.
+	killDB *sql.DB
 }
 
 // SetEventsJournalEnabled activates the durable events journal for every unit
@@ -192,12 +198,18 @@ func (p *doltSQLProvider) NewUOW(ctx context.Context) (UnitOfWork, error) {
 }
 
 func (p *doltSQLProvider) Close(ctx context.Context) error {
-	if p.db == nil {
-		return nil
+	var err error
+	if p.db != nil {
+		db := p.db
+		p.db = nil
+		err = errors.Join(err, db.Close())
 	}
-	db := p.db
-	p.db = nil
-	return db.Close()
+	if p.killDB != nil {
+		killDB := p.killDB
+		p.killDB = nil
+		err = errors.Join(err, killDB.Close())
+	}
+	return err
 }
 
 func (p *doltSQLProvider) BeginTx(ctx context.Context) (Tx, error) {
@@ -212,6 +224,15 @@ func (p *doltSQLProvider) BeginTx(ctx context.Context) (Tx, error) {
 		return nil, fmt.Errorf("uow: failed to start transaction: %w", err)
 	}
 
+	var connID uint64
+	if p.killDB != nil {
+		if err := conn.QueryRowContext(ctx, "SELECT CONNECTION_ID()").Scan(&connID); err != nil {
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+			_ = conn.Close()
+			return nil, fmt.Errorf("uow: read connection id: %w", err)
+		}
+	}
+
 	// Bind journal activation to the connection this unit of work is pinned to,
 	// AFTER START TRANSACTION so the seq allocation's UPDATE and the SELECT that
 	// must observe it are inside one transaction on one session. The scope is
@@ -219,11 +240,15 @@ func (p *doltSQLProvider) BeginTx(ctx context.Context) (Tx, error) {
 	// so an entry cannot outlive its transaction. The blocked-recheck scope is
 	// bound and released the same way; Commit takes what it recorded once the
 	// transaction has committed.
-	return &doltServerTx{
+	tx := &doltServerTx{
 		conn:              conn,
+		killDB:            p.killDB,
+		connID:            connID,
 		clearJournalScope: issueops.ScopeEventsJournalTransaction(conn, p.eventsJournalEnabled.Load()),
 		clearRecheckScope: issueops.ScopeBlockedRecheckTransaction(conn),
-	}, nil
+	}
+	tx.armCancelWatcher(ctx)
+	return tx, nil
 }
 
 // selectProbeDatabase lets schema's pre-lock convergence probe reach the
@@ -797,7 +822,8 @@ func openAndInitSchema(ctx context.Context, ep proxy.Endpoint, database, rootUse
 		return nil, fmt.Errorf("uow: close init db: %w", err)
 	}
 
-	dbConn, err := openDB(ctx, buildDSN(ep, database, rootUser, rootPassword, tlsConfigName))
+	dsn := buildDSN(ep, database, rootUser, rootPassword, tlsConfigName)
+	dbConn, err := openDB(ctx, dsn)
 	if err != nil {
 		return nil, err
 	}
@@ -811,9 +837,18 @@ func openAndInitSchema(ctx context.Context, ep proxy.Endpoint, database, rootUse
 		return nil, errors.Join(err, dbConn.Close())
 	}
 
+	killDB, err := sql.Open("mysql", dsn)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("uow: open cancel control db: %w", err), dbConn.Close())
+	}
+	killDB.SetMaxOpenConns(4)
+	killDB.SetMaxIdleConns(1)
+	killDB.SetConnMaxIdleTime(5 * time.Second)
+
 	return &doltSQLProvider{
 		defaultBranch:     defaultBranch,
 		db:                dbConn,
+		killDB:            killDB,
 		serverEndpoint:    "tcp:" + ep.Address(),
 		teamServer:        teamServer,
 		expectedProjectID: expectedProjectID,
