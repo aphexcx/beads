@@ -85,6 +85,11 @@ func runExport(cmd *cobra.Command, args []string) error {
 	}()
 
 	ctx := rootCtx
+	if exportOutput == "" {
+		var stopWatch func()
+		ctx, stopWatch = withOutputDisconnectCancel(ctx, os.Stdout)
+		defer stopWatch()
+	}
 
 	if usesProxiedServer() {
 		if uowProvider == nil {
@@ -132,10 +137,14 @@ func runExportFromSource(ctx context.Context, src exportSource) error {
 	// Build filter for issues table. Export all statuses by default.
 	// Opt out of BEADS_MAX_ROWS (designer §4.1) — export is a data-integrity
 	// path and must never abort partway through an export run.
+	// SkipLabels avoids hydrating labels twice: LoadExportRelations fetches all
+	// labels in bounded batches and overwrites issue.Labels before marshaling,
+	// and neither pollution nor owner filtering inspects labels.
 	filter := types.IssueFilter{
 		Limit:         0,
 		MaxRows:       0,
 		MaxRowsSource: "",
+		SkipLabels:    true,
 	}
 
 	// Exclude infra types by default (agents, roles, messages).
@@ -196,6 +205,10 @@ func runExportFromSource(ctx context.Context, src exportSource) error {
 		return nil
 	}
 
+	if err := ctx.Err(); err != nil {
+		return HandleErrorRespectJSON("export canceled: %v", err)
+	}
+
 	// Bulk-load relational data
 	rel, err := src.LoadExportRelations(ctx, issues)
 	if err != nil {
@@ -233,6 +246,9 @@ func runExportFromSource(ctx context.Context, src exportSource) error {
 	// Write JSONL: one JSON object per line
 	count := 0
 	for _, issue := range issues {
+		if err := ctx.Err(); err != nil {
+			return HandleErrorRespectJSON("export canceled: %v", err)
+		}
 		counts := rel.depCounts[issue.ID]
 		if counts == nil {
 			counts = &types.DependencyCounts{}
@@ -285,6 +301,9 @@ func runExportFromSource(ctx context.Context, src exportSource) error {
 		}
 		sort.Strings(memKeys)
 		for _, k := range memKeys {
+			if err := ctx.Err(); err != nil {
+				return HandleErrorRespectJSON("export canceled: %v", err)
+			}
 			v := allConfig[k]
 			userKey := strings.TrimPrefix(k, fullPrefix)
 			record := map[string]string{

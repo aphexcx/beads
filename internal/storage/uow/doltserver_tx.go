@@ -5,14 +5,26 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"fmt"
+	"time"
 
 	"github.com/steveyegge/beads/internal/storage/domain/db"
 	"github.com/steveyegge/beads/internal/storage/issueops"
 )
 
+const cancelKillQueryTimeout = 3 * time.Second
+
 type doltServerTx struct {
 	conn *sql.Conn
 	done bool
+	// killDB and connID support server-side statement cancellation when the
+	// transaction's context is canceled. stopCancelWatch deregisters the
+	// context.AfterFunc before conn is released so connID cannot be recycled
+	// while KILL QUERY is in flight.
+	killDB          *sql.DB
+	connID          uint64
+	stopCancelWatch func() bool
+	killDone        chan struct{}
 	// clearJournalScope releases the events-journal activation BeginTx bound to
 	// conn. It is called from the two places the connection leaves this tx —
 	// releaseConn and poisonConn — so the activation entry cannot outlive the
@@ -22,6 +34,38 @@ type doltServerTx struct {
 	// transaction's unblocking writes record for the post-commit
 	// blocked-state recheck (gastownhall/beads#6716).
 	clearRecheckScope func()
+}
+
+func (t *doltServerTx) armCancelWatcher(ctx context.Context) {
+	if t.killDB == nil || t.connID == 0 || ctx == nil {
+		return
+	}
+	killDB := t.killDB
+	connID := t.connID
+	done := make(chan struct{})
+	t.killDone = done
+	t.stopCancelWatch = context.AfterFunc(ctx, func() {
+		defer close(done)
+		killCtx, cancel := context.WithTimeout(context.Background(), cancelKillQueryTimeout)
+		defer cancel()
+		// connID is an integer returned by SELECT CONNECTION_ID() on this
+		// session; MySQL/Dolt KILL QUERY takes a numeric connection id literal.
+		//nolint:gosec // G201: connID is a uint64 from SELECT CONNECTION_ID()
+		_, _ = killDB.ExecContext(killCtx, fmt.Sprintf("KILL QUERY %d", connID))
+	})
+}
+
+func (t *doltServerTx) disarmCancelWatcher() {
+	if t.stopCancelWatch == nil {
+		return
+	}
+	stop := t.stopCancelWatch
+	done := t.killDone
+	t.stopCancelWatch = nil
+	t.killDone = nil
+	if !stop() && done != nil {
+		<-done
+	}
 }
 
 var _ Tx = (*doltServerTx)(nil)
@@ -155,6 +199,7 @@ func (t *doltServerTx) commitStatement(ctx context.Context, message string) (str
 // must leave the pinned session in place for the retry.
 func (t *doltServerTx) closeOpenTxAfterFailure(ctx context.Context, err error) error {
 	t.done = true
+	t.disarmCancelWatcher()
 	if rbErr := t.rollbackConn(ctx); rbErr != nil {
 		t.poisonConn()
 	} else {
@@ -168,6 +213,7 @@ func (t *doltServerTx) Rollback(ctx context.Context) error {
 		return nil
 	}
 	t.done = true
+	t.disarmCancelWatcher()
 	err := t.rollbackConn(ctx)
 	if err != nil {
 		t.poisonConn()
@@ -192,6 +238,7 @@ func (t *doltServerTx) rollbackConn(ctx context.Context) error {
 }
 
 func (t *doltServerTx) releaseConn() {
+	t.disarmCancelWatcher()
 	t.releaseJournalScope()
 	t.releaseRecheckScope()
 	if t.conn != nil {
@@ -226,6 +273,7 @@ func (t *doltServerTx) releaseRecheckScope() {
 // commit the orphaned writes. Returning driver.ErrBadConn from Raw makes
 // database/sql close the connection and drop it from the pool.
 func (t *doltServerTx) poisonConn() {
+	t.disarmCancelWatcher()
 	t.releaseJournalScope()
 	t.releaseRecheckScope()
 	if t.conn == nil {
