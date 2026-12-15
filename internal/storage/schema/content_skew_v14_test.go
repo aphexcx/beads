@@ -70,8 +70,13 @@ func TestContentHashSkewAcceptsForkRows70to73AgainstUpstreams(t *testing.T) {
 		t.Fatalf("ContentHashSkew(upstream rows 70-73, fork rows 70-73) = %v, want no skew", got)
 	}
 	for row := 70; row <= 73; row++ {
-		if !ContentHashesEquivalent(row, fork[row], upstream[row]) {
-			t.Errorf("ContentHashesEquivalent(%d, fork, upstream) = false, want this lineage's pair", row)
+		// The merge resolver's equivalence is narrower on purpose: a match
+		// there auto-resolves a schema_migrations conflict, and a conflict
+		// between the fork's content and upstream's at one of these rows is
+		// an operator's decision (two clones applied the two lineages from a
+		// common ancestor below them).
+		if ContentHashesEquivalent(row, fork[row], upstream[row]) {
+			t.Errorf("ContentHashesEquivalent(%d, fork, upstream) = true; the merge resolver must not auto-resolve the two lineages' contents", row)
 		}
 	}
 	// A store that recorded row 72 against an earlier text of the fork's

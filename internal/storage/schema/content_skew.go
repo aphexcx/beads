@@ -26,7 +26,7 @@ import (
 // ran the same migration on the same lineage.
 func ContentHashSkew(local, remote map[int]string) []int {
 	var skewed []int
-	sanctioned := sanctionedMainContentHashes()
+	sanctioned := sanctionedMainContentHashes(true)
 	for version, localHash := range local {
 		remoteHash, ok := remote[version]
 		if !ok || localHash == "" || remoteHash == "" {
@@ -55,7 +55,9 @@ func ContentHashesEquivalent(version int, a, b string) bool {
 	if a == "" || b == "" {
 		return true
 	}
-	return contentHashesEquivalent(sanctionedMainContentHashes(), version, a, b)
+	// The resolver's set leaves upstream's files out at the fork-numbered rows:
+	// see sanctionedMainContentHashes.
+	return contentHashesEquivalent(sanctionedMainContentHashes(false), version, a, b)
 }
 
 func contentHashesEquivalent(sanctioned map[int]map[string]bool, version int, a, b string) bool {
@@ -78,7 +80,17 @@ func contentHashesEquivalent(sanctioned map[int]map[string]bool, version int, a,
 //
 // Versions with neither are absent (their only sanctioned hash is the current
 // one, and ContentHashSkew's plain comparison covers it).
-func sanctionedMainContentHashes() map[int]map[string]bool {
+//
+// upstreamAtForkRows selects the second source's last part. The skew check
+// (ContentHashSkew, which only ever decides between "adopt the remote" and
+// "stop and ask") passes true. The merge resolver's equivalence
+// (ContentHashesEquivalent) passes false: there a match AUTO-RESOLVES a
+// schema_migrations conflict to this side, and a conflict at rows 70-73
+// between the fork's content and upstream's means two clones applied the two
+// lineages from a common ancestor below them. That is an operator's decision,
+// as it was before the upmerge; only the fork's own contents of one file are
+// one lineage for the resolver.
+func sanctionedMainContentHashes(upstreamAtForkRows bool) map[int]map[string]bool {
 	out := map[int]map[string]bool{}
 	add := func(version int, hashes ...string) {
 		if out[version] == nil {
@@ -120,7 +132,7 @@ func sanctionedMainContentHashes() map[int]map[string]bool {
 			add(row, current)
 		}
 		add(row, migrationPriorContentHashes[forkFile]...)
-		if name, ok := upstreamAt[row]; ok {
+		if name, ok := upstreamAt[row]; ok && upstreamAtForkRows {
 			if current, ok := fileHash(name); ok {
 				add(row, current)
 			}
