@@ -39,6 +39,7 @@ go_test(
         "remote_roles_composition_test.go",
         "remote_roles_test.go",
         "uow_decorator_test.go",
+        "workspace_dir_test.go",
     ],
     embed = [":externaldeps"],
     deps = [

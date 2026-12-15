@@ -75,6 +75,25 @@ func TestWakeExpiredDefersCarriesTheProviderWorkspace(t *testing.T) {
 		}
 	})
 
+	t.Run("a wrapper that hides the method but can be peeled does not stop the sweep", func(t *testing.T) {
+		// The shape of a decorator that embeds the bare provider interface:
+		// WorkspaceDir is not in its method set, Unwrap is.
+		capture := &wakeCaptureUseCase{}
+		wrapped := &peelableProvider{UnitOfWorkProvider: named(capture)}
+		if _, ok := UnitOfWorkProvider(wrapped).(WorkspaceProvider); ok {
+			t.Fatal("fixture: the wrapper forwards WorkspaceDir itself, so it proves nothing")
+		}
+		if got := WorkspaceDirOf(wrapped); got != "/tmp/store/.beads" {
+			t.Fatalf("WorkspaceDirOf through a peelable wrapper = %q, want the inner provider's workspace", got)
+		}
+		if _, err := WakeExpiredDefers(ctx, &peelableProvider{UnitOfWorkProvider: &notifyingProvider{inner: wrapped}}); err != nil {
+			t.Fatalf("WakeExpiredDefers: %v", err)
+		}
+		if !capture.swept || capture.dir != "/tmp/store/.beads" {
+			t.Fatalf("swept=%v workspace=%q through two wrappers; want the inner provider's", capture.swept, capture.dir)
+		}
+	})
+
 	t.Run("WithWorkspaceDir lands on the concrete provider", func(t *testing.T) {
 		opts := applyProviderOptions([]ProviderOption{WithWorkspaceDir("/tmp/x/.beads")})
 		p := &doltSQLProvider{workspaceDir: opts.workspaceDir}
@@ -83,3 +102,11 @@ func TestWakeExpiredDefersCarriesTheProviderWorkspace(t *testing.T) {
 		}
 	})
 }
+
+// peelableProvider is a decorator that embeds the bare provider interface, so
+// it hides every optional capability of what it wraps, and can be peeled.
+type peelableProvider struct {
+	UnitOfWorkProvider
+}
+
+func (p *peelableProvider) Unwrap() UnitOfWorkProvider { return p.UnitOfWorkProvider }
