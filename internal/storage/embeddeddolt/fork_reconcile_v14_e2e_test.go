@@ -314,6 +314,11 @@ func TestV14UpmergeReconciliationEndToEnd(t *testing.T) {
 		VALUES ('fx-wisp-1', 'kept wisp', '', '', '', '', 'open', 2, 'task')`)
 	f.exec(`INSERT INTO wisp_comments (id, issue_id, author, text, external_ref, created_at, updated_at)
 		VALUES ('wc-1', 'fx-wisp-1', 'a', 'kept wisp comment', 'ext-w', '2026-01-02 03:04:05', '2026-01-02 03:04:05')`)
+	// Rows in the fork's own tables: the pass re-runs the files that created
+	// them, and must leave what they hold alone.
+	f.exec(`INSERT INTO linear_label_snapshots (issue_id, label_id, label_name, synced_at) VALUES ('fx-1', 'label-keep', 'kept label', NOW())`)
+	f.exec(`INSERT INTO linear_project_snapshots (issue_id, project_id, name, synced_at) VALUES ('fx-1', 'project-keep', 'kept project', NOW())`)
+	f.exec(`INSERT INTO attachments (id, issue_id, external_ref, filename, url) VALUES ('att-1', 'fx-1', 'ext-att', 'kept.txt', 'https://example.invalid/kept.txt')`)
 	commitV14Fixture(t, ctx, f, "data written by the fork's v73 build")
 
 	requireLineage(t, ctx, f, schema.ForkLineagePreMerge, "v1.4.0 upmerge")
@@ -329,6 +334,10 @@ func TestV14UpmergeReconciliationEndToEnd(t *testing.T) {
 	assertScalar(t, ctx, f.conn, "SELECT COUNT(*) FROM comments WHERE id = 'c-1' AND text = 'kept comment' AND external_ref = 'ext-1' AND updated_at = '2026-01-02 03:04:05'", 1)
 	assertScalar(t, ctx, f.conn, "SELECT COUNT(*) FROM wisps WHERE id = 'fx-wisp-1' AND title = 'kept wisp'", 1)
 	assertScalar(t, ctx, f.conn, "SELECT COUNT(*) FROM wisp_comments WHERE id = 'wc-1' AND text = 'kept wisp comment' AND external_ref = 'ext-w'", 1)
+
+	assertScalar(t, ctx, f.conn, "SELECT COUNT(*) FROM linear_label_snapshots WHERE issue_id = 'fx-1' AND label_id = 'label-keep' AND label_name = 'kept label'", 1)
+	assertScalar(t, ctx, f.conn, "SELECT COUNT(*) FROM linear_project_snapshots WHERE issue_id = 'fx-1' AND project_id = 'project-keep' AND name = 'kept project'", 1)
+	assertScalar(t, ctx, f.conn, "SELECT COUNT(*) FROM attachments WHERE id = 'att-1' AND issue_id = 'fx-1' AND filename = 'kept.txt'", 1)
 
 	assertSecondPassIsANoOp(t, ctx, f)
 }
