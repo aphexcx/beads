@@ -16,7 +16,7 @@ import (
 
 // TestMain0072BackfillsUpdatedAtFromCreatedAtDeterministically is the
 // behavioral form of gf-pu2 finding 2d (the gf-jr0 vs-v1.3.1 gate's Major at
-// 0072_add_comment_external_ref.up.sql:43): adding comments.updated_at with
+// 0077_add_comment_external_ref.up.sql:43): adding comments.updated_at with
 // DEFAULT CURRENT_TIMESTAMP in one step stamped every existing comment with
 // the time the migration ran on that clone, so two replicas that upgraded the
 // same pre-0072 data independently disagreed on identical rows and the

@@ -53,7 +53,14 @@ func showDeferState(t *testing.T, bd, dir, id string) (string, interface{}) {
 // wakeReadyIDs runs bd ready --json (plus extra args) and returns the listed ids.
 func wakeReadyIDs(t *testing.T, bd, dir string, args ...string) map[string]bool {
 	t.Helper()
-	ids, _ := wakeReadyIDsStderr(t, bd, dir, args...)
+	return wakeReadyIDsWithEnv(t, bd, dir, nil, args...)
+}
+
+// wakeReadyIDsWithEnv is wakeReadyIDs with extra environment variables for
+// this one invocation.
+func wakeReadyIDsWithEnv(t *testing.T, bd, dir string, extraEnv []string, args ...string) map[string]bool {
+	t.Helper()
+	ids, _ := wakeReadyIDsEnvStderr(t, bd, dir, extraEnv, args...)
 	return ids
 }
 
@@ -61,10 +68,18 @@ func wakeReadyIDs(t *testing.T, bd, dir string, args ...string) map[string]bool 
 // sweep reports the rows its owner scope declined.
 func wakeReadyIDsStderr(t *testing.T, bd, dir string, args ...string) (map[string]bool, string) {
 	t.Helper()
+	return wakeReadyIDsEnvStderr(t, bd, dir, nil, args...)
+}
+
+// wakeReadyIDsEnvStderr is the one run behind the three helpers above: bd
+// ready --json with extra environment variables, returning the listed ids and
+// the run's stderr.
+func wakeReadyIDsEnvStderr(t *testing.T, bd, dir string, extraEnv []string, args ...string) (map[string]bool, string) {
+	t.Helper()
 	fullArgs := append([]string{"ready", "--json"}, args...)
 	cmd := exec.Command(bd, fullArgs...)
 	cmd.Dir = dir
-	cmd.Env = bdEnv(dir)
+	cmd.Env = append(bdEnv(dir), extraEnv...)
 	stdout, stderr, err := runCommandBuffers(t, cmd)
 	if err != nil {
 		t.Fatalf("bd ready --json failed: %v\nstdout:\n%s\nstderr:\n%s", err, stdout.String(), stderr.String())

@@ -15,7 +15,7 @@ import (
 
 // TestAuxRekeyPreservesTheBackfilledCommentUpdatedAt is the behavioral form
 // of gf-xid finding 2f (the gf-pu2 vs-v1.3.1 gate's Major at
-// 0072_add_comment_external_ref.up.sql:76): on a database whose migration
+// 0077_add_comment_external_ref.up.sql:76): on a database whose migration
 // pass still owes the aux row-id re-key — the gate's example is a main cursor
 // at 60 with the ignored cursor at 17, so 0072 and the bd-ri8bd pass
 // (shipped main 61, ignored marker 18) run in the same MigrateUp — 0072 adds

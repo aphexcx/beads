@@ -11,10 +11,13 @@ import (
 	"github.com/steveyegge/beads/internal/storage/schema"
 )
 
-// Three sanctioned contents of migration 0072: the bytes every store that
-// migrated through the fork lineage before 2026-10-12 recorded as row 72
-// (gf-4c9 row 1's prior), the gf-4c9 row-1 bytes, and the bytes a fresh clone
-// applies today after the updated_at backfill (gf-pu2 finding 2d).
+// Three sanctioned contents of the fork's add_comment_external_ref (numbered
+// 0072 until the v1.4.0 upmerge moved it to 0077; the constants keep the old
+// number in their names): the bytes every store that migrated through the
+// fork lineage before 2026-10-12 recorded (gf-4c9 row 1's prior), the gf-4c9
+// row-1 bytes, and the bytes a fresh clone applies today after the updated_at
+// backfill (gf-pu2 finding 2d). The equivalence is keyed by the version the
+// file carries now, 77.
 // schema.ContentHashesEquivalent is the source of truth for the lineage; the
 // preconditions below fail loudly if a value drifts from it.
 const (
@@ -30,7 +33,7 @@ const (
 // carry different row-72 hashes and must still merge as vintage-only.
 func TestSchemaMigrationsConflictsAreVintageOnly_SanctionedLineageMerges0072Backfill(t *testing.T) {
 	for _, older := range []string{hash0072Prior, hash0072Current} {
-		if !schema.ContentHashesEquivalent(72, older, hash0072Backfill) {
+		if !schema.ContentHashesEquivalent(77, older, hash0072Backfill) {
 			t.Fatalf("precondition: schema does not sanction the 0072 pair (%s, %s); update the constants", older, hash0072Backfill)
 		}
 		db, mock, err := sqlmock.New()
@@ -38,7 +41,7 @@ func TestSchemaMigrationsConflictsAreVintageOnly_SanctionedLineageMerges0072Back
 			t.Fatal(err)
 		}
 		mock.ExpectQuery(regexp.QuoteMeta(schemaMigrationsConflictsSQL)).
-			WillReturnRows(schemaMigrationsConflictRows([]driver.Value{72, 72, older, hash0072Backfill}))
+			WillReturnRows(schemaMigrationsConflictRows([]driver.Value{77, 77, older, hash0072Backfill}))
 		ok, err := schemaMigrationsConflictsAreVintageOnly(context.Background(), db)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
@@ -72,7 +75,7 @@ func schemaMigrationsConflictRows(rows ...[]driver.Value) *sqlmock.Rows {
 // the same lineage; the merge resolver must too, or the pull fails with an
 // unresolved schema_migrations conflict between compatible clones.
 func TestSchemaMigrationsConflictsAreVintageOnly_SanctionedHashPairMerges(t *testing.T) {
-	if !schema.ContentHashesEquivalent(72, hash0072Prior, hash0072Current) {
+	if !schema.ContentHashesEquivalent(77, hash0072Prior, hash0072Current) {
 		t.Fatalf("precondition: schema no longer sanctions the 0072 hash pair (%s, %s); update the constants", hash0072Prior, hash0072Current)
 	}
 	db, mock, err := sqlmock.New()
@@ -81,7 +84,7 @@ func TestSchemaMigrationsConflictsAreVintageOnly_SanctionedHashPairMerges(t *tes
 	}
 	defer db.Close()
 	mock.ExpectQuery(regexp.QuoteMeta(schemaMigrationsConflictsSQL)).
-		WillReturnRows(schemaMigrationsConflictRows([]driver.Value{72, 72, hash0072Prior, hash0072Current}))
+		WillReturnRows(schemaMigrationsConflictRows([]driver.Value{77, 77, hash0072Prior, hash0072Current}))
 
 	ok, err := schemaMigrationsConflictsAreVintageOnly(context.Background(), db)
 	if err != nil {
@@ -100,10 +103,10 @@ func TestSchemaMigrationsConflictsAreVintageOnly_UnknownHashStaysOperatorDecisio
 		name string
 		row  []driver.Value
 	}{
-		{"foreign vs current", []driver.Value{72, 72, hash0072Foreign, hash0072Current}},
-		{"foreign vs prior", []driver.Value{72, 72, hash0072Prior, hash0072Foreign}},
-		{"sanctioned pair on the wrong version", []driver.Value{71, 71, hash0072Prior, hash0072Current}},
-		{"version mismatch", []driver.Value{72, 73, hash0072Current, hash0072Current}},
+		{"foreign vs current", []driver.Value{77, 77, hash0072Foreign, hash0072Current}},
+		{"foreign vs prior", []driver.Value{77, 77, hash0072Prior, hash0072Foreign}},
+		{"sanctioned pair on the wrong version", []driver.Value{76, 76, hash0072Prior, hash0072Current}},
+		{"version mismatch", []driver.Value{77, 78, hash0072Current, hash0072Current}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

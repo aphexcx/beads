@@ -1,16 +1,35 @@
 # Allowlist for scripts/check-migration-hygiene.sh check C (shipped migrations
-# are frozen): the byte-identical RENAMES this lineage carries against an
-# upstream base.
+# are frozen): the byte-identical RENAMES this lineage carries against its
+# base.
 #
 # Format: <old path relative to migrations/> <whitespace> <new path relative to migrations/> <whitespace> <sha256> <whitespace> <justification>.
 # The sha256 is of the file's bytes, which must be the same at the old path on
 # the base branch and at the new path in the tree: a rename that also edits is
 # never sanctioned, nor is a deletion. Every row here must be a rename the
-# lineage reconciler itself fingerprints — upstreamIgnoredBaseFiles in
-# internal/storage/schema/fork_reconcile.go maps upstream v1.3.1's ignored
-# cursor rows (25, 26) to the files this lineage ships under a later number
-# with identical content — so the script can never sanction a rename the
-# binary does not reconcile; TestFrozenRenameAllowlistMatchesTheReconcilersRows
-# pins the two lists to each other.
-ignored/0025_add_events_journal_actor.up.sql ignored/0028_add_events_journal_actor.up.sql c81ca9edc80c25f6ab4f92d05d6ea412a780b108d1ed83745027440e9723dceb gf-xid finding 2g: upstream v1.3.1's ignored 0025, shipped here as 0028 because this lineage's ignored 0025-0027 are the fork's Linear snapshot tables and the wisp_comments external_ref (the 2026-08 upmerge renumbering); the reconciler recognizes an upstream-origin row 25 by this hash (fork_reconcile.go upstreamIgnoredBaseFiles)
-ignored/0026_dep_rekey_dedup_marker.up.sql ignored/0029_dep_rekey_dedup_marker.up.sql dc5c1b9a74e42184451796068ecba1ca11d8ebd0fe7e8c4bd4900d0cfee30446 gf-xid finding 2g: upstream v1.3.1's ignored 0026, shipped here as 0029 for the same reason; the reconciler recognizes an upstream-origin row 26 by this hash (fork_reconcile.go upstreamIgnoredBaseFiles)
+# lineage reconciler itself fingerprints, so the script can never sanction a
+# rename the binary does not reconcile. In
+# internal/storage/schema/fork_reconcile.go, upmergeMainFiles maps the main
+# cursor rows a store recorded under the old numbers (70-73) to the files
+# that carry the same content now, and v14UpmergeIgnoredFiles does the same
+# for the ignored cursor rows 25-29. A .down.sql row rides with its .up.sql
+# (same old and new number; cursors record up migrations only).
+# TestFrozenRenameAllowlistMatchesTheReconcilersRows pins the two lists to
+# each other.
+#
+# The v1.4.0 upmerge: upstream v1.4.0 owns main 0067-0074 and ignored
+# 0025-0031, so the fork's own files move above that range (main 0075-0078,
+# ignored 0032-0034) and upstream's ignored 0025/0026, which this lineage had
+# shipped as 0028/0029, return to upstream's numbers.
+0070_create_linear_label_snapshots.up.sql 0075_create_linear_label_snapshots.up.sql 483e43f35a5e99d5479b4da70f46e1f74da4491d6a760919505562f039c16b02 v1.4.0 upmerge: upstream's 0070 is add_participation_generation; the fork's file moves to 0075 (upmergeMainFiles row 70)
+0070_create_linear_label_snapshots.down.sql 0075_create_linear_label_snapshots.down.sql 21aea45529d517173f8ded149c68f5564205f01629d4b2ac6570606dbbe40f9d v1.4.0 upmerge: rides with its up.sql (upmergeMainFiles row 70)
+0071_linear_snapshots_dolt_ignore.up.sql 0076_linear_snapshots_dolt_ignore.up.sql 970df0f3977fd648d8f20f051e083c2de6f7000bb87c515bb7c7b6078a3005e9 v1.4.0 upmerge: upstream's 0071 is add_removed_restriction; the fork's file moves to 0076 (upmergeMainFiles row 71)
+0071_linear_snapshots_dolt_ignore.down.sql 0076_linear_snapshots_dolt_ignore.down.sql fc95e9568d0731ff4a385ef14eb136611ec157753f6f52f7fb4de4adb7718385 v1.4.0 upmerge: rides with its up.sql (upmergeMainFiles row 71)
+0072_add_comment_external_ref.up.sql 0077_add_comment_external_ref.up.sql 3e371652b0e6a5721938f571c4fcb38d6f49d45f69c8c51dd7e610f825c3f3e1 v1.4.0 upmerge: upstream's 0072 is add_epoch_minted_addresses; the fork's file moves to 0077 (upmergeMainFiles row 72)
+0072_add_comment_external_ref.down.sql 0077_add_comment_external_ref.down.sql ada62f398d15e8f1929db565133ab5e8e5a080889f7484be419f957c34f98364 v1.4.0 upmerge: rides with its up.sql (upmergeMainFiles row 72)
+0073_create_attachments.up.sql 0078_create_attachments.up.sql df4e93f260b813429e6696d17f21c3edb1e58a8d8f7c926af704752d09ca541e v1.4.0 upmerge: upstream's 0073 is add_arrival_seq; the fork's file moves to 0078 (upmergeMainFiles row 73)
+0073_create_attachments.down.sql 0078_create_attachments.down.sql 1ecfeaf81bd173615aeb2dc9199cc2f561b21707fed2df69d60dc46ad8686b70 v1.4.0 upmerge: rides with its up.sql (upmergeMainFiles row 73)
+ignored/0025_create_linear_issue_snapshots.up.sql ignored/0032_create_linear_issue_snapshots.up.sql 3a64f24be5500d76042c3b796da0ba024df0a8105c5446669abd386a23d17211 v1.4.0 upmerge: upstream's ignored 0025 is add_events_journal_actor; the fork's file moves to 0032 (v14UpmergeIgnoredFiles row 25)
+ignored/0026_create_linear_project_snapshots.up.sql ignored/0033_create_linear_project_snapshots.up.sql cc092d21d12ea665a93ec2ed1dfe749d4675c0bcd4f09f785e3ca904cda3dac1 v1.4.0 upmerge: upstream's ignored 0026 is dep_rekey_dedup_marker; the fork's file moves to 0033 (v14UpmergeIgnoredFiles row 26)
+ignored/0027_add_wisp_comment_external_ref.up.sql ignored/0034_add_wisp_comment_external_ref.up.sql 2dee4ce3f9f614d3ff62ba96b85b5d232c5407e8ea3c09dab7fe44a3d2bda586 v1.4.0 upmerge: upstream's ignored 0027 is add_wisps_current_revision; the fork's file moves to 0034 (v14UpmergeIgnoredFiles row 27)
+ignored/0028_add_events_journal_actor.up.sql ignored/0025_add_events_journal_actor.up.sql c81ca9edc80c25f6ab4f92d05d6ea412a780b108d1ed83745027440e9723dceb v1.4.0 upmerge: upstream's own ignored 0025, shipped here as 0028 since the 2026-08 upmerge, returns to upstream's number (v14UpmergeIgnoredFiles row 28)
+ignored/0029_dep_rekey_dedup_marker.up.sql ignored/0026_dep_rekey_dedup_marker.up.sql dc5c1b9a74e42184451796068ecba1ca11d8ebd0fe7e8c4bd4900d0cfee30446 v1.4.0 upmerge: upstream's own ignored 0026, shipped here as 0029 since the 2026-08 upmerge, returns to upstream's number (v14UpmergeIgnoredFiles row 29)

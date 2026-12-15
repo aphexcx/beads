@@ -16,6 +16,13 @@ const (
 	// database, many clients of one server, and the question is whether they
 	// are all upgraded.
 	sharedServersDocsURL = "https://github.com/gastownhall/beads/blob/main/docs/getting-started/upgrading.md#shared-servers"
+	// dataBehindDocsURL covers the #6575 data-behind stop. It needs its own
+	// anchor for the same reason sharedServersDocsURL does: the remote-backed
+	// section's recipe is migrate-or-adopt coordination, and its ordering rule
+	// says `bd dolt pull` is refused on every pending-migration open — which is
+	// exactly the command this stop's options prescribe. An agent following the
+	// default link would be steered off the one command that works.
+	dataBehindDocsURL = "https://github.com/gastownhall/beads/blob/main/docs/getting-started/upgrading.md#clone-behind-the-remote"
 )
 
 // humanDecisionRequired reports whether this refusal is one an agent must stop
@@ -126,12 +133,11 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 					case schema.SharedConsentCommand:
 						retargeted[i] = schema.SharedConsentCommandGlobal
 					case schema.SharedConsentCommandForced:
-						// The data-behind arm's consent step is the FORCED
-						// verb (that stop is remote-backed by construction,
-						// where the bare verb's consent is never read), so it
-						// needs its own global form — matching only the bare
-						// verb would leave this option pointing at the
-						// project database.
+						// The data-behind arm's consent step is the FORCED verb (that
+						// stop is remote-backed by construction, where the bare verb's
+						// consent is never read), so it needs its own global form —
+						// matching only the bare verb would leave this option pointing
+						// at the project database.
 						retargeted[i] = schema.SharedConsentCommandForcedGlobal
 					default:
 						retargeted[i] = c
@@ -219,6 +225,13 @@ func handleRemoteMigrateGateJSON(e *schema.RemoteMigrateGateError) {
 				}
 				gate["observed"] = observed
 				gate["expected"] = dataBehindExpectedField(e.Proxied)
+				// The docs pointer is set once above alongside the blunt
+				// observed/expected pair, and has to move with them: the section it
+				// names tells the reader `bd dolt pull` is refused on every
+				// pending-migration open, which contradicts the single option this
+				// payload carries. Same move, for the same reason, as
+				// shared-no-remote's retarget above.
+				gate["docs"] = dataBehindDocsURL
 			}
 		}
 		m["remote_migrate_gate"] = gate

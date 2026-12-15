@@ -14,8 +14,9 @@ import (
 
 // TestFreshCloneOfUpstreamBaseAppliesMain0072WithoutWispTables is the
 // end-to-end form of the gf-4c9 row-1 fix (gf-9x2 codex gate Major at
-// 0072_add_comment_external_ref.up.sql:49/:55): a clone of an upstream-shaped
-// base (main cursor at 0066, the fork's 0070-0073 pending) has no clone-local
+// 0077_add_comment_external_ref.up.sql:49/:55): a clone of an upstream-shaped
+// base (main cursor at upstream's latest, the fork's 0075-0078 pending; the
+// file was 0072 when the gate read it) has no clone-local
 // wisp_comments yet, because the ignored chain that materializes the wisp
 // tables runs AFTER the main chain in the same MigrateUp pass. 0072's wisp
 // statements used to probe INFORMATION_SCHEMA.COLUMNS alone, so an absent
@@ -24,9 +25,9 @@ import (
 //
 // The simulation: migrate to latest, then drop every clone-local table the
 // ignored chain owns (what a clone does not receive) and delete the fork
-// main rows 70-73 so they are pending again, and run MigrateUp — the clone's
-// first pass. It must finish: 0072 no-ops its wisp half, the ignored chain
-// then rebuilds wisp_comments and ignored/0027 adds the columns.
+// main rows 75-78 so they are pending again, and run MigrateUp — the clone's
+// first pass. It must finish: 0077 no-ops its wisp half, the ignored chain
+// then rebuilds wisp_comments and ignored/0034 adds the columns.
 func TestFreshCloneOfUpstreamBaseAppliesMain0072WithoutWispTables(t *testing.T) {
 	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
 		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt tests")
@@ -75,7 +76,7 @@ func TestFreshCloneOfUpstreamBaseAppliesMain0072WithoutWispTables(t *testing.T) 
 
 	// The clone: no clone-local tables (the ignored chain owns them; a clone
 	// starts without any of them, cursor included) and the fork's main rows
-	// 70-73 pending — the upstream-shaped v66 base the gate described.
+	// 75-78 pending — the upstream-shaped base the gate described (v66 then, v74 since the v1.4.0 upmerge).
 	exec("SET FOREIGN_KEY_CHECKS = 0")
 	for _, table := range []string{
 		"wisp_labels", "wisp_dependencies", "wisp_events", "wisp_comments",
@@ -86,15 +87,15 @@ func TestFreshCloneOfUpstreamBaseAppliesMain0072WithoutWispTables(t *testing.T) 
 		exec("DROP TABLE IF EXISTS `" + table + "`")
 	}
 	exec("SET FOREIGN_KEY_CHECKS = 1")
-	exec("DELETE FROM schema_migrations WHERE version >= 70")
+	exec("DELETE FROM schema_migrations WHERE version >= 75")
 	exec("CALL DOLT_ADD('schema_migrations')")
-	exec("CALL DOLT_COMMIT('-m', 'test: regress the main cursor to the upstream v66 base')")
-	assertScalar(t, ctx, conn, "SELECT COALESCE(MAX(version),0) FROM schema_migrations", 66)
+	exec("CALL DOLT_COMMIT('-m', 'test: regress the main cursor to the upstream v74 base')")
+	assertScalar(t, ctx, conn, "SELECT COALESCE(MAX(version),0) FROM schema_migrations", 74)
 	assertScalar(t, ctx, conn,
 		"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'wisp_comments'", 0)
 
-	// The clone's first migration pass: main 0070-0073 run BEFORE the ignored
-	// chain exists. 0072's wisp half must no-op on the absent table.
+	// The clone's first migration pass: main 0075-0078 run BEFORE the ignored
+	// chain exists. 0077's wisp half must no-op on the absent table.
 	if _, err := schema.MigrateUp(ctx, conn); err != nil {
 		t.Fatalf("MigrateUp (clone of the upstream base): %v", err)
 	}
@@ -102,7 +103,7 @@ func TestFreshCloneOfUpstreamBaseAppliesMain0072WithoutWispTables(t *testing.T) 
 	assertScalar(t, ctx, conn, "SELECT COALESCE(MAX(version),0) FROM schema_migrations", schema.LatestVersion())
 	assertScalar(t, ctx, conn,
 		"SELECT COALESCE(MAX(version),0) FROM ignored_schema_migrations", schema.LatestIgnoredVersion())
-	// The wisp columns came back through the ignored chain (ignored/0027).
+	// The wisp columns came back through the ignored chain (ignored/0034).
 	for _, column := range []string{"external_ref", "updated_at"} {
 		assertScalar(t, ctx, conn,
 			"SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'wisp_comments' AND COLUMN_NAME = '"+column+"'", 1)

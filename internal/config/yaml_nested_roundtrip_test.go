@@ -17,8 +17,8 @@ import (
 //     writer declined and the caller appended a literal `dolt.host: ...` line —
 //     a key whose NAME contains a dot. GetStringFromDir splits on the dot and
 //     looks for a nested mapping, so it never finds it.
-//   - A file that already carried such a flat key had it updated in place,
-//     which preserved the unreadable shape forever.
+//   - A file that already carried such a flat key had it updated in place, but
+//     the direct reader did not understand that spelling.
 //
 // The observable consequence was a caller writing a value and immediately being
 // unable to read it back. Both consumers found it the hard way (bd-zj95).
@@ -79,17 +79,17 @@ func TestDottedKeysRoundTripThroughEveryConfigShape(t *testing.T) {
 					t.Errorf("GetStringFromDir(%q) = %q, want %q\nfile:\n%s", key, got, want, body)
 				}
 			}
-			// No LIVE flat key may survive: it is the unreadable shape, and a
-			// reader that happens to prefer it finds a stale answer. A commented
-			// one is inert — nothing reads it — and it is the operator's text,
-			// which the assertion below says bd has to leave alone.
+			// Do not introduce a new flat spelling. An existing flat spelling is
+			// preserved because another config writer may own that representation,
+			// and GetStringFromDir now reads it consistently with Viper.
 			for _, line := range strings.Split(string(body), "\n") {
 				if line != strings.TrimSpace(line) || strings.HasPrefix(line, "#") {
 					continue // indented: inside a mapping. commented: not a key.
 				}
 				name, _, isKeyValue := strings.Cut(line, ":")
-				if isKeyValue && writes[strings.TrimSpace(name)] != "" {
-					t.Errorf("a live flat %q survived the write:\n%s", strings.TrimSpace(name), body)
+				name = strings.TrimSpace(name)
+				if isKeyValue && writes[name] != "" && !hasLiveFlatKey(tc.seed, name) {
+					t.Errorf("the write introduced a live flat %q:\n%s", name, body)
 				}
 			}
 			// Comments the file arrived with are the operator's, and a write that
@@ -109,9 +109,18 @@ func TestDottedKeysRoundTripThroughEveryConfigShape(t *testing.T) {
 	}
 }
 
-// Keys the caller owns are left exactly as written. Migrating a flat key is only
-// correct for the key being written; rewriting the whole file would be bd
-// deciding how someone else's config should look.
+func hasLiveFlatKey(content, key string) bool {
+	prefix := key + ":"
+	for _, line := range strings.Split(content, "\n") {
+		if line == strings.TrimSpace(line) && strings.HasPrefix(line, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// Keys the caller does not own are left exactly as written. Rewriting the whole
+// file would be bd deciding how someone else's config should look.
 func TestDottedWriteLeavesOtherKeysAlone(t *testing.T) {
 	dir := t.TempDir()
 	seed := "# keep this comment\nsync.branch: keep-me\ndolt.host: 10.0.0.1\nnode_id: mini\n"
@@ -139,6 +148,181 @@ func TestDottedWriteLeavesOtherKeysAlone(t *testing.T) {
 	}
 }
 
+func TestDottedWritePreservesExistingFlatSpelling(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	seed := "# managed by another writer\ndolt.host: 10.0.0.1\n"
+	if err := os.WriteFile(path, []byte(seed), 0o600); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	if err := SetYamlConfigInDir(dir, "dolt.host", "127.0.0.1"); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	text := string(body)
+	if !strings.Contains(text, "dolt.host: 127.0.0.1") {
+		t.Fatalf("existing flat spelling was not updated in place:\n%s", text)
+	}
+	if strings.Contains(text, "dolt:\n") {
+		t.Fatalf("writer replaced the existing flat spelling with a nested mapping:\n%s", text)
+	}
+	if got := GetStringFromDir(dir, "dolt.host"); got != "127.0.0.1" {
+		t.Fatalf("GetStringFromDir(dolt.host) = %q, want %q", got, "127.0.0.1")
+	}
+}
+
+// Updating an existing flat key must change that key's line and nothing else.
+// The branch exists to leave a file other writers share alone, so rewriting the
+// rest of it to bd's taste defeats the point: config.yaml is git-tracked, and a
+// one-key set that re-indents unrelated sections and drops blank separators is a
+// whole-file diff nobody asked for (bd-zj95 review, Finding 2).
+//
+// The key under test carries the trailing note, not just a bystander: an
+// assertion that only watches other lines cannot see the rewritten line lose its
+// own annotation, which is the one way "rewrite only this line" still destroys
+// content (bd-zj95 review iteration 2, Finding 3).
+func TestDottedSetOnAnExistingFlatKeyRewritesOnlyThatLine(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	seed := "# top comment\n\nnode_id: mini   # trailing note\n\n# section\ndolt.host: 10.0.0.1  # staging box, do not change\n\nsync:\n  branch: main\n  extras:\n    - a\n    - b\n"
+	if err := os.WriteFile(path, []byte(seed), 0o600); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	if err := SetYamlConfigInDir(dir, "dolt.host", "127.0.0.1"); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	want := strings.Replace(seed, "dolt.host: 10.0.0.1", "dolt.host: 127.0.0.1", 1)
+	if string(body) != want {
+		t.Errorf("a one-key set rewrote more than the key's line:\ngot:\n%s\nwant:\n%s", body, want)
+	}
+	if got := GetStringFromDir(dir, "dolt.host"); got != "127.0.0.1" {
+		t.Errorf("dolt.host reads back as %q\n%s", got, body)
+	}
+}
+
+// The comment the line rewrite has to carry over is found by matching yaml.v3's
+// parsed comment text back from the right, so a "#" the value itself contains is
+// never read as the start of one. An empty value is the shape where yaml.v3 has
+// no value node line to hang the comment on and puts it on the key instead.
+func TestDottedSetKeepsTheTrailingCommentOnTheKeyItRewrites(t *testing.T) {
+	cases := []struct {
+		name string
+		seed string
+		want string
+	}{
+		{
+			name: "note after a plain value",
+			seed: "dolt.host: 10.0.0.1  # staging box\nnode_id: mini\n",
+			want: "dolt.host: 127.0.0.1  # staging box\nnode_id: mini\n",
+		},
+		{
+			name: "note after a value containing a hash",
+			seed: "dolt.host: 'a # b'  # the real note\nnode_id: mini\n",
+			want: "dolt.host: 127.0.0.1  # the real note\nnode_id: mini\n",
+		},
+		{
+			name: "note on a key with no value",
+			seed: "dolt.host:\t# not set yet\nnode_id: mini\n",
+			want: "dolt.host: 127.0.0.1\t# not set yet\nnode_id: mini\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.seed), 0o600); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+
+			if err := SetYamlConfigInDir(dir, "dolt.host", "127.0.0.1"); err != nil {
+				t.Fatalf("set: %v", err)
+			}
+
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if string(body) != tc.want {
+				t.Errorf("the rewritten line did not keep its trailing comment:\ngot:\n%s\nwant:\n%s", body, tc.want)
+			}
+			if got := GetStringFromDir(dir, "dolt.host"); got != "127.0.0.1" {
+				t.Errorf("dolt.host reads back as %q\n%s", got, body)
+			}
+			if got := GetStringFromDir(dir, "node_id"); got != "mini" {
+				t.Errorf("node_id reads back as %q\n%s", got, body)
+			}
+		})
+	}
+}
+
+// Rewriting the key's line means rewriting the line the key is ACTUALLY on,
+// whatever it looks like. A quoted flat key is still that key — bd never writes
+// one, but a shared config.yaml can arrive with one, and a writer that matches
+// the unquoted spelling by text finds nothing and appends a second flat key
+// beside the first, leaving the value it just "set" unreadable.
+func TestDottedSetFindsAQuotedFlatKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	seed := "\"dolt.host\": 10.0.0.1\nnode_id: mini\n"
+	if err := os.WriteFile(path, []byte(seed), 0o600); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	if err := SetYamlConfigInDir(dir, "dolt.host", "127.0.0.1"); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if got := GetStringFromDir(dir, "dolt.host"); got != "127.0.0.1" {
+		t.Errorf("dolt.host reads back as %q\n%s", got, body)
+	}
+	if want := strings.Replace(seed, "10.0.0.1", "127.0.0.1", 1); string(body) != want {
+		t.Errorf("the write did not update the quoted key in place:\ngot:\n%s\nwant:\n%s", body, want)
+	}
+}
+
+// A flat key whose value does not fit on the key's own line has no single line
+// to swap. Correctness wins over formatting there: the value must still read
+// back, even though the document gets marshaled and reformatted to do it.
+func TestDottedSetOnAMultiLineFlatKeyStillWrites(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	seed := "dolt.host: |\n  10.0.0.1\nnode_id: mini\n"
+	if err := os.WriteFile(path, []byte(seed), 0o600); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	if err := SetYamlConfigInDir(dir, "dolt.host", "127.0.0.1"); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if got := GetStringFromDir(dir, "dolt.host"); got != "127.0.0.1" {
+		t.Errorf("dolt.host reads back as %q\n%s", got, body)
+	}
+	if got := GetStringFromDir(dir, "node_id"); got != "mini" {
+		t.Errorf("node_id reads back as %q\n%s", got, body)
+	}
+}
+
 // A single-segment key has no nesting to do and must keep working exactly as it
 // did: this is the shape most of bd's config keys have.
 func TestUndottedKeysAreUnaffected(t *testing.T) {
@@ -161,15 +345,268 @@ func TestUndottedKeysAreUnaffected(t *testing.T) {
 // `sync.remote:` line. Once the writer nests, an unset silently does nothing
 // and the value stays live — which for sync.remote means bd keeps a remote the
 // operator asked it to forget.
+// The over-match cases matter as much as the removal cases, and the first
+// version of this table could not express them: every case put the leaf exactly
+// one level under a top-level parent, so it was blind to a walk that matched a
+// leaf name at the wrong depth or under the wrong parent. Each survivor below is
+// a key the unset was never asked about, and each one was destroyed — or left
+// live while a bystander died — by the descent this test now pins (bd-zj95
+// review, Finding 1).
 func TestUnsetRemovesADottedKeyInEveryShape(t *testing.T) {
 	cases := []struct {
 		name string
 		seed string
+		key  string
+		// survivors are keys the unset must not touch, and the values they must
+		// still read back afterwards.
+		survivors map[string]string
 	}{
-		{name: "nested", seed: "sync:\n    remote: \"file:///origin.git\"\n"},
-		{name: "nested among siblings", seed: "sync:\n    branch: beads-sync\n    remote: \"file:///origin.git\"\n"},
-		{name: "legacy flat", seed: "sync.remote: \"file:///origin.git\"\n"},
-		{name: "nested with other sections", seed: "dolt:\n    port: 3307\nsync:\n    remote: \"file:///origin.git\"\n"},
+		{name: "nested", seed: "sync:\n    remote: \"file:///origin.git\"\n", key: "sync.remote"},
+		{
+			name:      "nested among siblings",
+			seed:      "sync:\n    branch: beads-sync\n    remote: \"file:///origin.git\"\n",
+			key:       "sync.remote",
+			survivors: map[string]string{"sync.branch": "beads-sync"},
+		},
+		{name: "legacy flat", seed: "sync.remote: \"file:///origin.git\"\n", key: "sync.remote"},
+		{
+			name:      "nested with other sections",
+			seed:      "dolt:\n    port: 3307\nsync:\n    remote: \"file:///origin.git\"\n",
+			key:       "sync.remote",
+			survivors: map[string]string{"dolt.port": "3307"},
+		},
+		{
+			// The target is present AND a deeper key repeats its name. The walk
+			// used to take the deeper one and report success, so the operator
+			// lost sync.sub.remote and kept the sync.remote they asked to forget.
+			name:      "deeper key repeats the leaf name",
+			seed:      "sync:\n    sub:\n        remote: keep\n    remote: target\n",
+			key:       "sync.remote",
+			survivors: map[string]string{"sync.sub.remote": "keep"},
+		},
+		{
+			// Same shape, two spaces of indent and a scalar sibling after the
+			// interposed section: the target does not exist at all here, so the
+			// only correct outcome is to change nothing.
+			name:      "leaf repeats under a section the key does not own",
+			seed:      "sync:\n  nested:\n    remote: should-survive\n  other: x\n",
+			key:       "sync.remote",
+			survivors: map[string]string{"sync.nested.remote": "should-survive", "sync.other": "x"},
+		},
+		{
+			// The key's own section name repeated under a foreign top-level key.
+			// Segment 0 used to match at any indent, so this was read as the
+			// sync section and a key at a completely different path was cut.
+			name:      "section name repeats under a foreign parent",
+			seed:      "other:\n    sync:\n        remote: keep\n",
+			key:       "sync.remote",
+			survivors: map[string]string{"other.sync.remote": "keep"},
+		},
+		{
+			// Both spellings present: the real dolt.host at top level and a
+			// namesake under `other`. The unset used to comment out both.
+			name:      "target and namesake in the same file",
+			seed:      "other:\n  dolt:\n    host: should-survive\ndolt:\n  host: kill-me\n",
+			key:       "dolt.host",
+			survivors: map[string]string{"other.dolt.host": "should-survive"},
+		},
+		{
+			// The key's own section spelled as a list of mappings. A dotted key
+			// names mappings only, so nothing here is dolt.host, but the walk never
+			// saw the `- ` line, read the item's `host:` as the section's direct
+			// child, and commented it out with a success exit (mc-2nfr1).
+			name: "section spelled as a list of mappings",
+			seed: "dolt:\n  - port: 3307\n    host: 10.0.0.1\n  - port: 3308\n    host: 10.0.0.2\n",
+			key:  "dolt.host",
+		},
+		{
+			// YAML lets the list sit at the section's own indentation.
+			name: "section spelled as a list at its own indentation",
+			seed: "dolt:\n- port: 3307\n  host: 10.0.0.1\n",
+			key:  "dolt.host",
+		},
+		{
+			// A key yamlKeyOnLine cannot read is a subtree of its own, so the
+			// host under it is not dolt.host. As the section's first child it
+			// used to bypass the walk, which commented out that host and left
+			// the real one live.
+			name:      "unreadable key as the section's first child",
+			seed:      "dolt:\n  \"weird key\":\n    host: keep\n  host: target\n",
+			key:       "dolt.host",
+			survivors: map[string]string{"dolt.weird key.host": "keep"},
+		},
+		{
+			// The same for an explicit key: the host under `? complex` and its
+			// `:` belongs to that entry.
+			name:      "explicit key as the section's first child",
+			seed:      "dolt:\n  ? complex\n  :\n    host: wrong\n  host: x\n",
+			key:       "dolt.host",
+			survivors: map[string]string{"dolt.complex.host": "wrong"},
+		},
+		{
+			// A list nested in a section the key does not own must not end the
+			// skip over that section: the leaf name after it is still other.host.
+			name:      "list inside a section the key does not own",
+			seed:      "dolt:\n  other:\n    list:\n    - a\n    host: keep\n",
+			key:       "dolt.host",
+			survivors: map[string]string{"dolt.other.host": "keep"},
+		},
+		{
+			// Blank lines and comments declare no key either, but they are not
+			// content: the key beneath them is still the target.
+			name: "blank line and comment between the section and the key",
+			seed: "sync:\n\n# where bd pushes\n    remote: \"file:///origin.git\"\n",
+			key:  "sync.remote",
+		},
+		{
+			// A comment that itself holds " #" is still only a comment. It was
+			// read as content up to that " #", so the skip it armed hid the
+			// target while the unset reported it was never set.
+			name: "comment naming an issue between the section and the key",
+			seed: "sync:\n# where bd pushes (see #12)\n    remote: \"file:///origin.git\"\n",
+			key:  "sync.remote",
+		},
+		{
+			// An anchor or a tag alone on its line declares no key either, but it
+			// decorates the section's own mapping beneath it, so the key under it
+			// is the target. Skipping it as a subtree left dolt.host live while
+			// the unset reported it was never set.
+			name: "anchor alone on the line under the section",
+			seed: "dolt:\n  &a\n    host: kill-me\n",
+			key:  "dolt.host",
+		},
+		{
+			name: "tag alone on the line under the section",
+			seed: "dolt:\n  !!map\n    host: kill-me\n",
+			key:  "dolt.host",
+		},
+		{
+			// A node may carry an anchor and a tag at once.
+			name: "anchor and tag together on the line under the section",
+			seed: "dolt:\n  &a !!map\n    host: kill-me\n",
+			key:  "dolt.host",
+		},
+		{
+			// A tab sets a comment off as well as a space does.
+			name: "anchor and a tab-separated comment under the section",
+			seed: "dolt:\n  &a\t# shared\n    host: kill-me\n",
+			key:  "dolt.host",
+		},
+		{
+			// yaml.v3 accepts a quoted value continued at column 0. That line
+			// declares no key, and it must not hide the target that follows it.
+			name:      "quoted value continued at column 0 before the target",
+			seed:      "dolt:\n  note: \"line one\nline two\"\n  host: kill-me\n",
+			key:       "dolt.host",
+			survivors: map[string]string{"dolt.note": "line one line two"},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "config.yaml")
+			if err := os.WriteFile(path, []byte(tc.seed), 0o600); err != nil {
+				t.Fatalf("seed: %v", err)
+			}
+			// Whether the key was set to begin with decides what "commented out
+			// as documentation" can mean below: an unset of a key that was never
+			// there is a no-op, not a removal.
+			wasSet := GetStringFromDir(dir, tc.key) != ""
+
+			t.Setenv("BEADS_DIR", dir)
+			changed, err := UnsetYamlConfig(tc.key)
+			if err != nil {
+				t.Fatalf("UnsetYamlConfig: %v", err)
+			}
+			// The bool is what `bd config unset` reports as the location, so
+			// it must say a write happened exactly when there was a key to
+			// comment out.
+			if changed != wasSet {
+				t.Errorf("UnsetYamlConfig changed = %v, want %v", changed, wasSet)
+			}
+
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read: %v", err)
+			}
+			if got := GetStringFromDir(dir, tc.key); got != "" {
+				t.Errorf("%s still reads back as %q after unset:\n%s", tc.key, got, body)
+			}
+			leaf := tc.key[strings.LastIndex(tc.key, ".")+1:]
+			// The key is preserved as documentation, which is this function's
+			// stated contract, so it must still be visible — commented.
+			if wasSet && !strings.Contains(string(body), leaf+":") {
+				t.Errorf("unset removed the key instead of commenting it out:\n%s", body)
+			}
+			// A key that was never set leaves nothing to comment out. Checked on
+			// the text because a key inside a list item has no dotted spelling
+			// the survivors below could read it back by.
+			if !wasSet && string(body) != tc.seed {
+				t.Errorf("unset of a key that was never set edited the file:\n%s", body)
+			}
+			// Anything the unset was not asked about is none of its business.
+			for key, want := range tc.survivors {
+				if got := GetStringFromDir(dir, key); got != want {
+					t.Errorf("unset touched a key it was not asked about: %s = %q, want %q\n%s",
+						key, got, want, body)
+				}
+			}
+		})
+	}
+}
+
+// bd cannot comment out a key it cannot find by line, and it used to pretend
+// otherwise in both directions: a flow-style mapping came back unchanged with a
+// success exit, leaving live the value the operator asked bd to forget — the
+// PR's own headline symptom — and a block scalar had its key line commented
+// while the body stayed behind, re-parsing as a plain multi-line value of the
+// PARENT. Say so instead, and leave the file alone (bd-zj95 review, Finding 3).
+func TestUnsetRefusesShapesItCannotEdit(t *testing.T) {
+	cases := []struct {
+		name string
+		seed string
+		key  string
+		// want is a substring the error must carry beyond the key name.
+		want string
+	}{
+		{name: "flow style section", seed: "sync: {remote: \"file:///origin.git\"}\n", key: "sync.remote", want: "flow style"},
+		{name: "flow style nested deeper", seed: "dolt:\n    limits: {host: mini}\n", key: "dolt.limits.host", want: "flow style"},
+		{name: "literal block scalar", seed: "sync:\n    remote: |\n        line1\n        line2\n", key: "sync.remote", want: "block scalar"},
+		{name: "folded block scalar", seed: "sync:\n    remote: >\n        line1\n", key: "sync.remote", want: "block scalar"},
+		// The flat spelling reaches the same body-left-behind outcome by the
+		// other half of the line matcher, and the orphan lands at the top level,
+		// so the whole file stops parsing rather than one section.
+		{name: "block scalar under the flat spelling", seed: "dolt.host: |\n    10.0.0.1\nnode_id: mini\n", key: "dolt.host", want: "block scalar"},
+		{name: "folded block scalar under the flat spelling", seed: "dolt.host: >\n    10.0.0.1\nnode_id: mini\n", key: "dolt.host", want: "block scalar"},
+		// A key whose value is the mapping beneath it: commenting its line out
+		// orphans the children at an indentation no key introduces, and the
+		// file stops parsing. Nested, flat single-segment, and a list value.
+		{name: "mapping-valued nested key", seed: "dolt:\n    limits:\n        host: mini\n", key: "dolt.limits", want: "lines beneath it"},
+		{name: "mapping-valued single-segment key", seed: "backup:\n  enabled: false\n  interval: 15m\n", key: "backup", want: "lines beneath it"},
+		{name: "mapping-valued key behind a comment", seed: "backup:\n  # whether to back up\n  enabled: false\n", key: "backup", want: "lines beneath it"},
+		{name: "list-valued nested key", seed: "sync:\n    remotes:\n        - a\n        - b\n", key: "sync.remotes", want: "lines beneath it"},
+		// YAML lets a sequence value sit at the key's own indentation; the
+		// items still belong to the key, and orphaning them leaves a file that
+		// every later command fails to parse (#5760 review).
+		{name: "list at the key's own indentation", seed: "types.custom:\n- step\n- slot\n", key: "types.custom", want: "lines beneath it"},
+		// Only a comment, an anchor or a tag after the colon still leaves the
+		// value to the lines beneath.
+		{name: "trailing comment on a mapping-valued key", seed: "backup:  # note\n  enabled: false\n", key: "backup", want: "lines beneath it"},
+		// The comment may itself hold " #"; it is still only a comment.
+		{name: "trailing comment naming an issue on a mapping-valued key", seed: "backup:  # see #12\n  enabled: false\n", key: "backup", want: "lines beneath it"},
+		{name: "anchored mapping-valued key", seed: "base: &b\n  c: 1\n", key: "base", want: "lines beneath it"},
+		{name: "anchored mapping-valued key with a comment", seed: "base: &b  # shared\n  c: 1\n", key: "base", want: "lines beneath it"},
+		// A tab sets the comment off as well as a space does.
+		{name: "anchored mapping-valued key with a tab-separated comment", seed: "base: &b\t# shared\n  c: 1\n", key: "base", want: "lines beneath it"},
+		// A tag alone after the colon still leaves the value below.
+		{name: "tagged mapping-valued key", seed: "m: !!map\n  a: 1\n", key: "m", want: "lines beneath it"},
+		// A single-segment key's block scalar is refused like a dotted one's:
+		// the database-backed unset reaches this path for every key.
+		{name: "single-segment block scalar", seed: "notes: |\n  hi\nnode_id: mini\n", key: "notes", want: "block scalar"},
+		// A plain scalar continued on the next line is orphaned the same way.
+		{name: "plain scalar on the next line", seed: "dolt.mode:\n  server\n", key: "dolt.mode", want: "lines beneath it"},
+		// A CRLF blank line is a lone carriage return, not content at column 0.
+		{name: "mapping behind a CRLF blank line", seed: "backup:\r\n\r\n  enabled: false\r\n", key: "backup", want: "lines beneath it"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -180,34 +617,51 @@ func TestUnsetRemovesADottedKeyInEveryShape(t *testing.T) {
 			}
 
 			t.Setenv("BEADS_DIR", dir)
-			if err := UnsetYamlConfig("sync.remote"); err != nil {
-				t.Fatalf("UnsetYamlConfig: %v", err)
+			_, err := UnsetYamlConfig(tc.key)
+			if err == nil {
+				body, _ := os.ReadFile(path) //nolint:errcheck // diagnostic
+				t.Fatalf("unsetting %s in a %s reported success\n%s", tc.key, tc.name, body)
+			}
+			if !strings.Contains(err.Error(), tc.key) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("the error names neither the key nor the shape: %v", err)
 			}
 
 			body, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatalf("read: %v", err)
 			}
-			if got := GetStringFromDir(dir, "sync.remote"); got != "" {
-				t.Errorf("sync.remote still reads back as %q after unset:\n%s", got, body)
-			}
-			// The key is preserved as documentation, which is this function's
-			// stated contract, so it must still be visible — commented.
-			if !strings.Contains(string(body), "remote:") {
-				t.Errorf("unset removed the key instead of commenting it out:\n%s", body)
-			}
-			// A sibling under the same section is none of the unset's business.
-			if tc.name == "nested among siblings" {
-				if got := GetStringFromDir(dir, "sync.branch"); got != "beads-sync" {
-					t.Errorf("unset took a sibling with it: sync.branch = %q\n%s", got, body)
-				}
-			}
-			if tc.name == "nested with other sections" {
-				if got := GetStringFromDir(dir, "dolt.port"); got != "3307" {
-					t.Errorf("unset touched an unrelated section: dolt.port = %q\n%s", got, body)
-				}
+			if string(body) != tc.seed {
+				t.Errorf("a refused unset still changed the file:\n%s", body)
 			}
 		})
+	}
+}
+
+// A shape bd cannot edit is only worth refusing when the key is actually there.
+// Unsetting a key that was never set has always been a successful no-op, and a
+// flow-style mapping elsewhere in the file is not the operator's problem.
+func TestUnsetOfAnAbsentKeyStillSucceeds(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.yaml")
+	seed := "sync: {branch: beads-sync}\ndolt:\n    port: 3307\n"
+	if err := os.WriteFile(path, []byte(seed), 0o600); err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+
+	t.Setenv("BEADS_DIR", dir)
+	changed, err := UnsetYamlConfig("sync.remote")
+	if err != nil {
+		t.Fatalf("UnsetYamlConfig on an unset key: %v", err)
+	}
+	if changed {
+		t.Error("UnsetYamlConfig on an unset key reported a write")
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if got := GetStringFromDir(dir, "sync.branch"); got != "beads-sync" {
+		t.Errorf("the no-op unset changed sync.branch to %q:\n%s", got, body)
 	}
 }
 
@@ -243,7 +697,7 @@ func TestSettingADottedKeyAgainAfterUnsetStaysNested(t *testing.T) {
 			if err := SetYamlConfigInDir(dir, "sync.remote", "file:///a.git"); err != nil {
 				t.Fatalf("first set: %v", err)
 			}
-			if err := UnsetYamlConfig("sync.remote"); err != nil {
+			if _, err := UnsetYamlConfig("sync.remote"); err != nil {
 				t.Fatalf("unset: %v", err)
 			}
 			if got := GetStringFromDir(dir, "sync.remote"); got != "" {
@@ -378,7 +832,7 @@ func TestUnsetLeavesBlockScalarTextAlone(t *testing.T) {
 	}
 
 	t.Setenv("BEADS_DIR", dir)
-	if err := UnsetYamlConfig("sync.remote"); err != nil {
+	if _, err := UnsetYamlConfig("sync.remote"); err != nil {
 		t.Fatalf("UnsetYamlConfig: %v", err)
 	}
 

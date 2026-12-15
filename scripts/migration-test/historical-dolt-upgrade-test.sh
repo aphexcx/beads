@@ -26,8 +26,8 @@ Usage: historical-dolt-upgrade-test.sh [--version VERSION]
 
 Runs the authentic historical SQLite bridges (v0.9.1, v0.17.0, v0.49.6, v0.50.3), historical server-Dolt corpus
 (v0.55.4, v0.56.1, v0.57.0, v0.62.0), and direct embedded-Dolt corpus
-(v0.63.3, v1.0.0, v1.0.1, v1.1.0, v1.1.2, v1.2.2) against CANDIDATE_BIN. Every release archive is pinned and verified.
-The wisp-capable sources (v1.0.1, v1.1.0, v1.1.2, v1.2.2) additionally run a wisp-plane lane in a fresh workspace,
+(v0.63.3, v1.0.0, v1.0.1, v1.1.0, v1.1.2, v1.2.2, v1.3.3, v1.3.4) against CANDIDATE_BIN. Every release archive is pinned and verified.
+The wisp-capable sources (v1.0.1, v1.1.0, v1.1.2, v1.2.2, v1.3.3, v1.3.4) additionally run a wisp-plane lane in a fresh workspace,
 which needs the pinned external Dolt runtime as a read-only oracle.
 EOF
 }
@@ -52,12 +52,12 @@ verify_dolt_runtime() {
     local resolved output bare
     resolved=$(command -v "$DOLT_BIN") ||
         die "pinned external Dolt runtime ${DOLT_TEST_RUNTIME_VERSION} is unavailable: $DOLT_BIN"
-    resolved=$(realpath -e -- "$resolved") || die "cannot resolve Dolt runtime: $DOLT_BIN"
+    resolved=$(resolve_existing_path "$resolved") || die "cannot resolve Dolt runtime: $DOLT_BIN"
     output=$("$resolved" version 2>&1) ||
         die "pinned external Dolt runtime does not run: $resolved"
     bare="${DOLT_TEST_RUNTIME_VERSION#v}"
     if ! grep -Eq "(^|[^0-9])${bare//./\\.}([^0-9]|$)" <<< "$output"; then
-        die "unpinned external Dolt runtime: $resolved reports '$output'; require ${DOLT_TEST_RUNTIME_VERSION} linux/amd64 (archive SHA-256 ${DOLT_TEST_RUNTIME_SHA256})"
+        die "unpinned external Dolt runtime: $resolved reports '$output'; require ${DOLT_TEST_RUNTIME_VERSION} (CI pins the linux/amd64 archive, SHA-256 ${DOLT_TEST_RUNTIME_SHA256}; any native build reporting this version is accepted)"
     fi
     DOLT_BIN="$resolved"
 }
@@ -89,8 +89,10 @@ require_command git
 require_command timeout
 require_command sha256sum
 require_command python3
-[ "$(uname -s)" = Linux ] || die 'the pinned authentic-binary corpus supports Linux only'
-[ "$(uname -m)" = x86_64 ] || die 'the pinned authentic-binary corpus supports linux/amd64 only'
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64|Darwin-arm64) ;;
+    *) die 'the pinned authentic-binary corpus supports linux/amd64 or darwin/arm64 only' ;;
+esac
 [[ "$OP_TIMEOUT" =~ ^[1-9][0-9]*$ ]] || die 'HISTORICAL_DOLT_E2E_TIMEOUT must be a positive number of seconds'
 # The server-Dolt lanes need the pinned runtime to host their fixture; the
 # wisp-plane lanes need the same binary as a read-only plane oracle.
@@ -102,7 +104,7 @@ done
 
 candidate="${CANDIDATE_BIN:-}"
 if [ -z "$candidate" ]; then candidate=$(build_candidate); fi
-candidate=$(realpath -e -- "$candidate") || die 'candidate binary cannot be resolved'
+candidate=$(resolve_existing_path "$candidate") || die 'candidate binary cannot be resolved'
 [ -x "$candidate" ] || die "candidate binary is not executable: $candidate"
 
 cleanup() {
@@ -368,12 +370,44 @@ PY
     stop_sqlite_writer
 }
 
+# GNU find's `-printf '%p\0%y\0%l\0'` (path, type letter, symlink target) has
+# no BSD find equivalent — BSD find has no -printf action at all. This
+# reproduces its exact three NUL-terminated fields for one already-found
+# entry, checking -L before -f/-d so a symlink is classified 'l' rather than
+# by whatever it points to (matching find's own unfollowed-by-default %y).
+describe_entry_portable() {
+    local entry="$1" type target=''
+    if [ -L "$entry" ]; then
+        type=l
+        target=$(readlink -- "$entry" 2>/dev/null) || target=''
+    elif [ -d "$entry" ]; then
+        type=d
+    elif [ -f "$entry" ]; then
+        type=f
+    elif [ -p "$entry" ]; then
+        type=p
+    elif [ -S "$entry" ]; then
+        type=s
+    elif [ -b "$entry" ]; then
+        type=b
+    elif [ -c "$entry" ]; then
+        type=c
+    else
+        type='?'
+    fi
+    printf '%s\0%s\0%s\0' "$entry" "$type" "$target"
+}
+
 beads_dir_fingerprint() {
     local beads_dir="$1"
     (
         cd "$beads_dir" || return 1
         while IFS= read -r -d '' entry; do
-            find "$entry" -maxdepth 0 -printf '%p\0%y\0%l\0'
+            if [ "$OS" = linux ]; then
+                find "$entry" -maxdepth 0 -printf '%p\0%y\0%l\0'
+            else
+                describe_entry_portable "$entry"
+            fi
             if [ -f "$entry" ] && [ ! -L "$entry" ]; then
                 sha256sum -- "$entry"
             fi
@@ -835,7 +869,7 @@ run_v091_upgrade() {
     source=$(build_verified_v091_source_binary) || die "$version: verified source build is unavailable"
     run_v091_source "$source" init --prefix vc || die "$version: source init failed"
     create_v091_fixture "$source"
-    [ "$(find "$workspace/.beads" -mindepth 1 -maxdepth 1 -printf '%f\n' | LC_ALL=C sort)" = vc.db ] ||
+    [ "$(find "$workspace/.beads" -mindepth 1 -maxdepth 1 -exec basename {} \; | LC_ALL=C sort)" = vc.db ] ||
         die "$version: source did not produce sole .beads/vc.db"
     [ ! -e "$workspace/.beads/issues.jsonl" ] && [ ! -L "$workspace/.beads/issues.jsonl" ] ||
         die "$version: source unexpectedly auto-flushed .beads/issues.jsonl"
@@ -973,7 +1007,9 @@ verify_post_bridge_semantics() {
     local version="$1" kind="$2" task blocker task_after ready
     task=$(sed -n '1p' "$workspace/fixture-ids")
     blocker=$(sed -n '2p' "$workspace/fixture-ids")
-    run_in_workspace "$candidate" update "$task" --notes 'Post-upgrade bridge mutation persisted.' >/dev/null ||
+    # --force: the fixture task carries historical notes, and the candidate now
+    # fences an unforced non-empty replacement; the replacement is the point here.
+    run_in_workspace "$candidate" update "$task" --notes 'Post-upgrade bridge mutation persisted.' --force >/dev/null ||
         die "$version: candidate mutation failed after explicit bridge"
     task_after=$(run_in_workspace "$candidate" show "$task" --json --include-comments) ||
         die "$version: candidate could not reopen bridged data"
@@ -1002,6 +1038,18 @@ run_embedded_dolt_upgrade() {
     jq -e '.backend == "dolt" and .dolt_mode == "embedded"' "$metadata" >/dev/null ||
         die "$version: source metadata does not select embedded Dolt"
     metadata_sha=$(sha256_file "$metadata") || die "$version: could not fingerprint source metadata"
+    # Migration-consent gate (Beads 1.2 remediation): the candidate no longer
+    # migrates an existing database from ordinary commands, so the explicit
+    # schema migration is now the FIRST candidate step — previously it ran
+    # later and was already a no-op because the first candidate open had
+    # silently migrated. Same effective sequence, now stated. Before
+    # consenting, assert the gate actually refuses an ordinary command.
+    if run_in_workspace "$candidate" list >/dev/null 2>"$workspace/consent-refusal.err"; then
+        die "$version: candidate operated an un-migrated database without consent"
+    fi
+    grep -q 'bd migrate schema' "$workspace/consent-refusal.err" ||
+        die "$version: consent refusal did not carry migration guidance"
+    migrate_schema_current "$version" first
     verify_surviving_fixture "$version" direct
     if [ "$version" = v1.0.0 ]; then
         [ "$(run_in_workspace "$candidate" config get status.custom)" = review:active ] || die "$version: candidate did not preserve custom status config"
@@ -1009,7 +1057,8 @@ run_embedded_dolt_upgrade() {
     fi
     [ "$(sha256_file "$metadata")" = "$metadata_sha" ] || die "$version: candidate startup rewrote metadata"
     task=$(sed -n '1p' "$workspace/fixture-ids")
-    run_in_workspace "$candidate" update "$task" --notes 'Post-upgrade direct mutation persisted.' >/dev/null ||
+    # --force: same fence as verify_post_bridge_semantics — the fixture task has notes.
+    run_in_workspace "$candidate" update "$task" --notes 'Post-upgrade direct mutation persisted.' --force >/dev/null ||
         die "$version: candidate mutation failed after direct upgrade"
     task_after=$(run_in_workspace "$candidate" show "$task" --json --include-comments) ||
         die "$version: candidate could not reopen mutated data"
@@ -1019,7 +1068,6 @@ run_embedded_dolt_upgrade() {
     blocker=$(sed -n '2p' "$workspace/fixture-ids")
     run_in_workspace "$candidate" show "$blocker" --json > "$workspace/after-first.json"
     jq -S . "$workspace/after-first.json" > "$workspace/after-first-canonical.json"
-    migrate_schema_current "$version" first
     verify_idempotent_migration "$version" direct
     run_in_workspace "$candidate" show "$task" --json --include-comments |
         jq -S . > "$workspace/direct-after-noops.json"
@@ -1112,17 +1160,17 @@ run_v0554_default_embedded_dolt_upgrade() {
 # Old-binary capabilities, probed against each pinned release rather than
 # assumed, so the lane can stay one shape across both regimes:
 #
-#   v1.0.1  v1.1.0  v1.1.2
-#     yes     yes     yes    bd create --ephemeral
-#     yes     yes     yes    dep add: wisp->issue, wisp->wisp, conditional-blocks
-#     yes     yes     yes    dep add: issue->wisp (main dependencies table)
-#     yes     yes     yes    comments add / label add on a wisp
-#     yes     yes     yes    bd mol wisp list --all --json
-#     yes     yes     yes    bd dolt remote add / push over file://
-#      no     yes     yes    a pre-upgrade remote the candidate will still migrate
-#      no     yes     yes    wisps.is_blocked column
-#      no     yes     yes    post-split wisp_dependencies target columns
-#      no     yes     yes    ignored_schema_migrations cursor
+#   v1.0.1  v1.1.0  v1.1.2  v1.3.3  v1.3.4
+#     yes     yes     yes     yes     yes    bd create --ephemeral
+#     yes     yes     yes     yes     yes    dep add: wisp->issue, wisp->wisp, conditional-blocks
+#     yes     yes     yes     yes     yes    dep add: issue->wisp (main dependencies table)
+#     yes     yes     yes     yes     yes    comments add / label add on a wisp
+#     yes     yes     yes     yes     yes    bd mol wisp list --all --json
+#     yes     yes     yes     yes     yes    bd dolt remote add / push over file://
+#      no     yes     yes     yes     yes    a pre-upgrade remote the candidate will still migrate
+#      no     yes     yes     yes     yes    wisps.is_blocked column
+#      no     yes     yes     yes     yes    post-split wisp_dependencies target columns
+#      no     yes     yes     yes     yes    ignored_schema_migrations cursor
 #
 # The two "no" rows in the last block are the point of keeping v1.0.1: it is the
 # only regime that makes the candidate perform the split and bootstrap the
@@ -1655,10 +1703,12 @@ run_wisp_plane_upgrade() {
 
     # First candidate touch runs the full MigrateUp under the standard per-op
     # timeout. A dirty-table refusal or a migration error here is the headline
-    # failure class for this lane.
+    # failure class for this lane. The migration-consent gate makes an ordinary
+    # command refuse an un-migrated database, so the explicit schema migration
+    # is that first touch (as in run_embedded_dolt_upgrade); the open follows.
+    migrate_schema_current "$version" wisp-first
     run_in_workspace "$candidate" list --json -n 0 --all > "$workspace/wisp-first-open.json" ||
         die "$version: candidate could not open the seeded wisp workspace"
-    migrate_schema_current "$version" wisp-first
     snapshot_wisp_plane "$version" after
 
     # Read-only assertions first: the events count must be observed before any
@@ -1730,8 +1780,10 @@ run_dirty_tracked_wisp_scenario() {
     before=$(oracle_count "$version" 'SELECT COUNT(*) FROM wisps')
     output="$workspace/dirty-tracked-open.out"
     # run_in_workspace already wraps every call in `timeout`, so a hard-lock
-    # surfaces as a timeout kill rather than hanging the job.
-    if run_in_workspace "$candidate" list --json -n 0 --all > "$output" 2>&1; then
+    # surfaces as a timeout kill rather than hanging the job. The open is the
+    # consented `migrate schema`: an ordinary command now stops at the
+    # migration-consent gate before MigrateUp ever reaches the dirty tables.
+    if run_in_workspace "$candidate" migrate schema > "$output" 2>&1; then
         printf '  · candidate accepted the dirty tracked wisp tables\n'
     else
         grep -Fq 'dirty tables' "$output" ||
@@ -1758,6 +1810,18 @@ prepare_workspace() {
 }
 
 for version in "${SELECTED_VERSIONS[@]}"; do
+    # v0.63.3's published darwin/arm64 release binary was built without CGO
+    # and can't open an embedded-Dolt store at all ("embedded Dolt requires
+    # CGO") — a limitation of that specific historical release artifact, not
+    # of this host or this corpus's code, and not something a local fix can
+    # change (the whole point is testing the authentic pinned binary).
+    # Skipping just this one version keeps ./run.sh from being permanently
+    # red on macOS; linux/amd64 and every other embedded-Dolt version
+    # (v1.0.0, v1.0.1, v1.1.0, v1.1.2) are unaffected and still run.
+    if [ "$version" = v0.63.3 ] && [ "$OS" = darwin ] && [ "$ARCH" = arm64 ]; then
+        printf '\n● Historical embedded Dolt upgrade: %s\n  ⚠ skipped on darwin/arm64: the published release binary for %s requires CGO to open an embedded-Dolt store, and its darwin/arm64 build has none — upstream release limitation, covered on linux/amd64\n' "$version" "$version"
+        continue
+    fi
     prepare_workspace
     case "$version" in
         "$SOURCE_TAG_SQLITE_VERSION") run_v091_upgrade ;;

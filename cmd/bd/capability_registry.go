@@ -79,6 +79,9 @@ const (
 	trackSync        = "proxied-parity S5 (bd sync)"
 	trackDegradation = "proxied-parity S6 (doctor, config show, degradations)"
 	trackLongTail    = "proxied-parity S7 (long-tail policy pass)"
+	// Versioned history (gastownhall/beads#6132) is not a proxied-parity slice:
+	// its reads need a storage.VersionLister over the proxied uow provider.
+	trackVersionedHistory = "versioned history: VersionLister over the proxied uow provider (gastownhall/beads#6132)"
 )
 
 // capabilityRow is one command-path policy row. ArgSet is the sorted set of
@@ -395,8 +398,12 @@ var proxyCapabilityRegistry = []capabilityRow{
 	// the --dolt arm has a proxied route (runCompactDoltProxiedServer). The
 	// --dolt arm is decided by flag VALUE, so the gate keeps a value-aware
 	// branch for it and lands here when the flag is off.
+	// The wording names the real command path. "compact --dolt" reads as the
+	// root `bd compact`, a different command with no --dolt flag and its own
+	// proxied route; compact.go's RunE fallback carries the same corrected
+	// string so the gate and the fallback cannot drift apart.
 	refusedPath("admin compact", "proxy.compact.unsupported", ProxyReasonUnimplemented, trackLongTail).
-		withMessage("only 'compact --dolt' is supported in proxied-server mode"),
+		withMessage("only 'bd admin compact --dolt' is supported in proxied-server mode"),
 	// `bd restore` recovers a COMPACTED ISSUE's original text, not a backup —
 	// the backup verb is `bd backup restore`. Its snapshot read is ordinary
 	// CRUD; only its fallback path (reconstructing from Dolt history when no
@@ -447,6 +454,16 @@ var proxyCapabilityRegistry = []capabilityRow{
 	// at the front door would leave those modes with no way to flush.
 	permitted("dolt commit").withHistory(HistoryProxySupported),
 
+	// --- versioned history ----------------------------------------------------
+	// `bd versions` is a pure read (issueops.ListVersionsInTx in one read
+	// transaction), so nothing about it is unsafe on a shared backend. It is
+	// refused only because no proxied route exists yet: it reaches the backend
+	// through the optional storage.VersionLister, which the dolt and embedded
+	// stores implement and the uow provider does not. Permitting it would open
+	// the proxied provider in the root pre-run and then fail untyped at
+	// errVersionsUnsupported, so it is refused here, before any side effect.
+	refusedPath("versions", "proxy.versions.unsupported", ProxyReasonUnimplemented, trackVersionedHistory),
+
 	// --- untyped refusals inside RunE ---------------------------------------
 	// The gate permits these paths and the command refuses itself with a bare
 	// string, so a JSON consumer gets no code and no mutates flag. They are
@@ -489,7 +506,7 @@ var proxyPermittedPaths = []string{
 	"comments", "comments add", "comments list",
 	"dep", "dep add", "dep cycles", "dep list", "dep relate", "dep remove", "dep tree", "dep unrelate",
 	"kv clear", "kv get", "kv list", "kv set",
-	"label add", "label list", "label list-all", "label propagate", "label remove",
+	"label add", "label list", "label list-all", "label propagate", "label remove", "label rename",
 
 	// molecules, epics, todos, state
 	"epic close-eligible", "epic status",
@@ -507,7 +524,7 @@ var proxyPermittedPaths = []string{
 
 	// workspace lifecycle and configuration
 	"bootstrap", "config apply", "config drift", "config get", "config list", "config set",
-	"config set-many", "config show", "config unset", "config validate", "context",
+	"config set-many", "config show", "config unset", "config validate", "connect", "context",
 	"init", "init-safety", "onboard", "preflight", "quickstart", "schema", "setup", "where",
 	"version", "worktree create", "worktree info", "worktree list", "worktree remove",
 
@@ -585,8 +602,18 @@ func capabilityRowFor(cmd *cobra.Command) (capabilityRow, bool) {
 }
 
 // commandRegistryPath is the registry key for a command: its full path with the
-// root name removed, for example "dolt remote add".
+// root name removed, for example "dolt remote add", "ready" for `bd ready`, and
+// "" for the bare root.
+//
+// Both halves of the front door key on this rather than on cobra's Name(),
+// which is only the leaf: two commands in different subtrees can share one, and
+// `bd ready` and `bd mol ready --gated` do. A Name()-keyed rule silently applies
+// to both, so a refusal written for one command lands on an unrelated command
+// that no policy row authorizes.
 func commandRegistryPath(cmd *cobra.Command) string {
+	if cmd == nil {
+		return ""
+	}
 	return strings.TrimSpace(strings.TrimPrefix(cmd.CommandPath(), cmd.Root().Name()))
 }
 

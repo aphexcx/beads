@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -104,6 +105,11 @@ func TestNoticeSharedMigrateRefusalPerDecision(t *testing.T) {
 			if tt.absent != "" && strings.Contains(out, tt.absent) {
 				t.Errorf("notice for %q must not prescribe %q (the verb does not unlock this arm):\n%s",
 					tt.decision, tt.absent, out)
+			}
+			// Coming from bd 1.3.x every issue read needs arrival_seq
+			// (0073), so no arm may promise reads keep working meanwhile.
+			if strings.Contains(out, "keep working") {
+				t.Errorf("notice for %q promises reads keep working:\n%s", tt.decision, out)
 			}
 		})
 	}
@@ -233,10 +239,11 @@ func TestPrintGlobalDatabaseConsentHint(t *testing.T) {
 // either outcome, so an unmet expectation means the gate took a path this test
 // does not describe.
 func expectRemoteBackedSharedProbe(mock sqlmock.Sqlmock) {
-	for i := 0; i < 2; i++ {
-		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM information_schema\.tables`).
-			WithArgs("schema_migrations").
+	for range 2 {
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = DATABASE()")).
 			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+		mock.ExpectQuery("^SHOW TABLES$").
+			WillReturnRows(sqlmock.NewRows([]string{"Tables_in_beads"}).AddRow("schema_migrations"))
 		mock.ExpectQuery(`SELECT COALESCE\(MAX\(version\), 0\) FROM schema_migrations`).
 			WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow(1))
 	}

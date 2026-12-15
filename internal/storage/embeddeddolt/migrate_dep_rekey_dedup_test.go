@@ -34,64 +34,38 @@ import (
 // and that the ON UPDATE CASCADE on the typed target columns is what makes a
 // plain rename leave a stale primary key behind.
 
-// depRekeyMarkerVersion is ignored migration 0029 (upstream 0026), the clone-local marker whose
-// pending state forces the one repair pass.
-const depRekeyMarkerVersion = 29
+// depRekeyMarkerVersion is ignored migration 0026, the clone-local marker whose
+// pending state forces the one repair pass. It is pinned here permanently: the
+// marker shipped inside the v1.3.0 tag, so field stores have already recorded it
+// at ordinal 26 and it can never move. Ignored migrations now sit above it --
+// 0027 is main's add_wisps_current_revision, which the v1.3.0 forward-port
+// renumbered out of the way after both branches independently claimed 0026. Do
+// not chase the newest ordinal with this constant; it names one specific marker.
+const depRekeyMarkerVersion = 26
 
-// A deployed fork can have main at 73 and ignored at 27. Upstream's marker
-// cannot reuse 26 (Linear project snapshots) or disappear below that cursor:
-// the duplicate-edge repair must run while existing fork data survives.
-func TestEmbeddedForkIgnored27UpgradeRepairsDependenciesPreservesSnapshots(t *testing.T) {
-	requireEmbedded(t)
-	ctx := t.Context()
-	dataDir := seedMigratedStore(t, ctx)
-	conn, closeConn := openDepConn(t, ctx, dataDir)
-	seedIssue(t, ctx, conn, "fork-src")
-	seedIssue(t, ctx, conn, "fork-target")
-	seedDependency(t, ctx, conn, "fork-issue-edge", "fork-src", strptr("fork-target"), nil, nil)
-	seedDependency(t, ctx, conn, "fork-external-edge", "fork-src", nil, nil, strptr("fork-target"))
-	mustExecConn(t, ctx, conn, "INSERT INTO linear_project_snapshots (issue_id, project_id, name, synced_at) VALUES ('fork-src', 'project-keep', 'Keep this snapshot', NOW())")
-	// The actor column already came from main 0066; ignored 0028 must safely
-	// replay its guarded twin while 0029 forces the new dependency repair.
-	unrecordIgnoredVersionsFrom(t, ctx, conn, 28)
-	commitSeed(t, ctx, conn, "test: fork main 73 ignored 27 with duplicate edges")
-	if got := currentMainVersion(t, ctx, conn); got != 73 {
-		t.Fatalf("fixture main cursor = %d, want 73", got)
-	}
-	if got := scalarInt(t, ctx, conn, "SELECT MAX(version) FROM ignored_schema_migrations"); got != 27 {
-		t.Fatalf("fixture ignored cursor = %d, want 27", got)
-	}
-	closeConn()
-
-	conn, _ = openDepConn(t, ctx, dataDir)
-	if _, err := schema.MigrateUp(ctx, conn); err != nil {
-		t.Fatalf("upgrade fork ignored 27: %v", err)
-	}
-	want := []depRow{{id: depid.New("fork-src", "fork-target"), issueID: "fork-src", dependsOnIssueID: "fork-target"}}
-	if got := readDeps(t, ctx, conn); !slices.Equal(got, want) {
-		t.Fatalf("dependencies after upgrade = %v, want %v", got, want)
-	}
-	if got := scalarInt(t, ctx, conn, "SELECT COUNT(*) FROM linear_project_snapshots WHERE issue_id = 'fork-src' AND project_id = 'project-keep' AND name = 'Keep this snapshot'"); got != 1 {
-		t.Fatalf("preserved Linear snapshot rows = %d, want 1", got)
-	}
-	if got := scalarInt(t, ctx, conn, "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'bd_events_journal' AND COLUMN_NAME = 'actor'"); got != 1 {
-		t.Fatalf("journal actor columns after ignored 28 = %d, want 1", got)
-	}
-	if !ignoredVersionRecorded(t, ctx, conn, depRekeyMarkerVersion) {
-		t.Fatal("dependency-rekey completion marker not recorded")
-	}
-}
-
-// TestDepRekeyMarkerIsLatestIgnored keeps the fixtures in this file honest. They
-// force the repair pass by unrecording the marker, which only works while the
-// pass is genuinely pending afterwards. If a later ignored migration lands, this
-// fails first with an actionable message instead of the marker-driven tests
-// failing with assertions that indict the repair code.
-func TestDepRekeyMarkerIsLatestIgnored(t *testing.T) {
-	if got := schema.LatestIgnoredVersion(); got != depRekeyMarkerVersion {
-		t.Fatalf("latest ignored migration is %d, not the dep-rekey marker %d; "+
-			"if you added ignored %d, point depRekeyMarkerVersion at 0029 anyway and confirm "+
-			"unrecordIgnoredVersionsFrom still leaves the marker pending", got, depRekeyMarkerVersion, got)
+// TestDepRekeyMarkerStillInIgnoredSeries keeps the fixtures in this file honest.
+// They force the repair pass by unrecording from the marker, which only works
+// while the pass is genuinely pending afterwards.
+//
+// The marker does not have to be the NEWEST ignored migration for that to hold,
+// and since the forward-port it is not. unrecordIgnoredVersionsFrom deletes the
+// cursor rows from the marker upward, so the cursor -- COALESCE(MAX(version), 0)
+// -- falls below 26 and migrate re-applies the whole tail: 0026 comes back
+// pending no matter how many versions sit above it. The cost of the range delete
+// is that those later versions re-run too, so they have to stay re-runnable;
+// ignored 0027 guards its ALTER on INFORMATION_SCHEMA for exactly that reason.
+//
+// What the fixtures cannot survive is the marker leaving the series. Renumbered
+// or dropped, the unrecord would target an ordinal nothing owns, no pass would be
+// forced, and the marker-driven tests below would fail with assertions that
+// indict the repair code. This fails first, and says what actually broke.
+func TestDepRekeyMarkerStillInIgnoredSeries(t *testing.T) {
+	if got := schema.LatestIgnoredVersion(); got < depRekeyMarkerVersion {
+		t.Fatalf("ignored series ends at %d, below the dep-rekey marker %d; the marker shipped "+
+			"in the v1.3.0 tag and cannot move, so a series that no longer reaches it means 0026 "+
+			"was renumbered or dropped -- restore it, or unrecordIgnoredVersionsFrom leaves no "+
+			"marker pending and the fixtures below stop exercising the repair",
+			got, depRekeyMarkerVersion)
 	}
 }
 

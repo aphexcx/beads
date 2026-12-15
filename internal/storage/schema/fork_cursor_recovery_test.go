@@ -72,6 +72,10 @@ func expectRecoveryIgnoredPlan(t *testing.T, mock sqlmock.Sqlmock, preMerge, inv
 		expectCursorRowProbe(mock, "schema_migrations", 73, 0)
 		expectCursorRowProbe(mock, table, 22, 0)
 	}
+	// The v1.4.0 main chain is probed after the 2026-08 pair (no row 73 in
+	// this mocked main). Its ignored chain is not: an older ignored rewrite
+	// is already planned, and that re-runs the whole range.
+	expectCursorRowProbe(mock, "schema_migrations", 73, 0)
 }
 
 // Both sides of the DROP commit must plan against the surviving cursor copy,
@@ -134,14 +138,10 @@ func TestForkCursorRecoveryPlansRestoredRows(t *testing.T) {
 				}
 				expectCursorProbe(mock, ignoredSource.cursorTable, true)
 				expectMaxVersion(mock, ignoredSource.cursorTable, remaining)
-				expectTableProbe(mock, "wisps", true)
-				expectTableProbe(mock, "wisp_dependencies", true)
-				// upstream #6547 (v1.3.1): the three event tables join the ignored
-				// plane's sentinel floor; the floor probes them before the columns.
-				expectTableProbe(mock, "events", true)
-				expectTableProbe(mock, "bd_events_journal", true)
-				expectTableProbe(mock, "bd_events_seq", true)
-				expectColumnProbe(mock, "leases", "granted_node", false)
+				// The cursor-reality sentinels of a chain this old: neither
+				// leases.granted_node (upstream ignored 0016) nor
+				// wisp_id_tombstones (upstream ignored 0030) exists yet.
+				expectIgnoredSentinels(mock, false, false)
 				pending, err := PendingIgnoredVersions(ctx, db)
 				if err != nil {
 					t.Fatal(err)

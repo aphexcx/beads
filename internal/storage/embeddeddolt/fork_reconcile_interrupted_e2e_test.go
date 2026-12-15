@@ -84,7 +84,7 @@ func TestForkLineageReconciliationSurvivesACutBetweenTheCursorDeletes(t *testing
 	assertScalar(t, ctx, conn, "SELECT COALESCE(MAX(version),0) FROM ignored_schema_migrations", schema.LatestIgnoredVersion())
 
 	// The ignored chain was repaired: rows 10-11 now carry upstream's
-	// content, and the fork's tables are re-recorded at 25-26.
+	// content, and the fork's tables are re-recorded at 32-33.
 	for desc, tc := range map[string]struct {
 		table   string
 		version int
@@ -92,10 +92,10 @@ func TestForkLineageReconciliationSurvivesACutBetweenTheCursorDeletes(t *testing
 	}{
 		"upstream ignored 0010": {"ignored_schema_migrations", 10, "ignored/0010_drop_wisp_id_defaults.up.sql"},
 		"upstream ignored 0011": {"ignored_schema_migrations", 11, "ignored/0011_cleanup_orphaned_child_counters.up.sql"},
-		"fork ignored 0025":     {"ignored_schema_migrations", 25, "ignored/0025_create_linear_issue_snapshots.up.sql"},
-		"fork ignored 0026":     {"ignored_schema_migrations", 26, "ignored/0026_create_linear_project_snapshots.up.sql"},
+		"fork ignored 0032":     {"ignored_schema_migrations", 32, "ignored/0032_create_linear_issue_snapshots.up.sql"},
+		"fork ignored 0033":     {"ignored_schema_migrations", 33, "ignored/0033_create_linear_project_snapshots.up.sql"},
 		"upstream 0051":         {"schema_migrations", 51, "0051_drop_aux_id_defaults.up.sql"},
-		"fork 0073":             {"schema_migrations", 73, "0073_create_attachments.up.sql"},
+		"fork 0078":             {"schema_migrations", 78, "0078_create_attachments.up.sql"},
 	} {
 		var recorded sql.NullString
 		//nolint:gosec // test-only, table names are constants above

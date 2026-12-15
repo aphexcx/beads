@@ -371,9 +371,13 @@ func TestRemoteMigrateGateAdoptFastForward(t *testing.T) {
 	}
 }
 
-// A fork cursor at the binary's latest ordinal still has pending migrations
-// when reconciliation would remove its old fork ordinals. The gate must see
-// this before any cursor write, both for remote ancestry and shared consent.
+// A fork cursor whose MAX sits above upstream migrations it never ran has
+// more pending than the MAX says: reconciliation removes its old fork
+// ordinals and the cursor falls back below them. The gate must count from
+// that projected cursor before any cursor write, both for remote ancestry and
+// shared consent. (When this test was written 73 was also the binary's latest
+// ordinal, so the MAX read as "nothing pending"; since the v1.4.0 upmerge the
+// MAX alone reads as five pending, 74-78, where 23 are.)
 func TestRemoteMigrateGateBeforeForkCursorRewrite(t *testing.T) {
 	for _, mode := range []string{"behind", "diverged", "shared", "consented"} {
 		t.Run(mode, func(t *testing.T) {
@@ -414,8 +418,8 @@ func TestRemoteMigrateGateBeforeForkCursorRewrite(t *testing.T) {
 				if !errors.As(err, &gateErr) {
 					t.Fatalf("expected migration refusal before any write, got %v", err)
 				}
-				if gateErr.Pending != 15 {
-					t.Fatalf("pending = %d, want all 15 migrations after the remaining cursor 55", gateErr.Pending)
+				if want := len(mainSource.pendingVersionsAfter(55)); gateErr.Pending != want || want != 23 {
+					t.Fatalf("pending = %d, want all %d migrations after the remaining cursor 55 (upstream 0056-0074 and the fork's 0075-0078: 23)", gateErr.Pending, want)
 				}
 				if mode != "shared" && gateErr.FallbackReason != fallbackReasonDataBehind {
 					t.Fatalf("fallback = %q, want data-behind", gateErr.FallbackReason)
@@ -432,11 +436,18 @@ func expectPendingForkCursorPlan(t *testing.T, mock sqlmock.Sqlmock) {
 	t.Helper()
 	expectCursorRowProbe(mock, "schema_migrations", 54, 0)
 	expectUpmergeMainVerification(t, mock)
+	// The v1.4.0 main planner reads row 73 and stops at the absent row 56:
+	// that shape is the 2026-08 planner's, already planned above.
+	expectPreV14MainFingerprint(mock, true, false, false)
 	mock.ExpectQuery(`SELECT version FROM schema_migrations`).WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow(55).AddRow(70).AddRow(71).AddRow(72).AddRow(73))
 }
 
+// expectNoForkCursorPlan answers the three main-chain planners the pending
+// projection consults (bd-dn6, the 2026-08 upmerge, the v1.4.0 upmerge) on a
+// cursor that shows none of their fingerprint rows.
 func expectNoForkCursorPlan(mock sqlmock.Sqlmock) {
 	expectCursorRowProbe(mock, "schema_migrations", 54, 0)
+	expectCursorRowProbe(mock, "schema_migrations", 73, 0)
 	expectCursorRowProbe(mock, "schema_migrations", 73, 0)
 }
 
@@ -455,6 +466,7 @@ func TestRemoteGateMainProjectionDoesNotValidateIgnoredTables(t *testing.T) {
 	expectGateCurrentVersion(mock, 73)
 	expectCursorRowProbe(mock, "schema_migrations", 54, 0)
 	expectUpmergeMainVerification(t, mock)
+	expectPreV14MainFingerprint(mock, true, false, false)
 	mock.ExpectQuery(`SELECT version FROM schema_migrations`).WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow(55).AddRow(73))
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM dolt_remotes`).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 	err = CheckRemoteMigrateGate(context.Background(), db)

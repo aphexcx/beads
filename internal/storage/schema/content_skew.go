@@ -62,13 +62,40 @@ func contentHashesEquivalent(sanctioned map[int]map[string]bool, version int, a,
 	return a == b || (sanctioned[version][a] && sanctioned[version][b])
 }
 
-// sanctionedMainContentHashes maps each main-chain version that has a
-// registered prior content to the set of hashes this lineage accepts for it:
-// the embedded file's current sha256 plus every migrationPriorContentHashes
-// entry. Versions without a prior content are absent (their only sanctioned
-// hash is the current one, and ContentHashSkew's plain comparison covers it).
+// sanctionedMainContentHashes maps a main-chain version to the set of hashes
+// this lineage accepts for it. Two sources:
+//
+//   - a file with a registered prior content: its current sha256 plus every
+//     migrationPriorContentHashes entry, at the version the file carries;
+//   - the v1.4.0 upmerge renumbering: the fork's files were recorded as rows
+//     70-73 by every store of this lineage until the upmerge moved them to
+//     0075-0078 and gave the numbers to upstream. So at each of 70-73 the
+//     fork file's contents (current and prior) and upstream's file of that
+//     number are all this lineage's. A clone still on the fork's numbering
+//     and a remote already migrated differ on exactly these four rows; read
+//     as skew, the smart gate told the clone its schema had forked
+//     (smartForkSkew) when the right verdict is to adopt the remote.
+//
+// Versions with neither are absent (their only sanctioned hash is the current
+// one, and ContentHashSkew's plain comparison covers it).
 func sanctionedMainContentHashes() map[int]map[string]bool {
 	out := map[int]map[string]bool{}
+	add := func(version int, hashes ...string) {
+		if out[version] == nil {
+			out[version] = map[string]bool{}
+		}
+		for _, h := range hashes {
+			out[version][h] = true
+		}
+	}
+	fileHash := func(file string) (string, bool) {
+		data, err := mainSource.files.ReadFile(mainSource.dir + "/" + file)
+		if err != nil {
+			return "", false
+		}
+		sum := sha256.Sum256(data)
+		return hex.EncodeToString(sum[:]), true
+	}
 	for file, priors := range migrationPriorContentHashes {
 		if strings.HasPrefix(file, "ignored/") {
 			continue
@@ -77,16 +104,27 @@ func sanctionedMainContentHashes() map[int]map[string]bool {
 		if err != nil {
 			continue
 		}
-		data, err := mainSource.files.ReadFile(mainSource.dir + "/" + file)
-		if err != nil {
+		current, ok := fileHash(file)
+		if !ok {
 			continue
 		}
-		sum := sha256.Sum256(data)
-		set := map[string]bool{hex.EncodeToString(sum[:]): true}
-		for _, prior := range priors {
-			set[prior] = true
+		add(version, current)
+		add(version, priors...)
+	}
+	upstreamAt := map[int]string{}
+	for _, mf := range mainSource.list() {
+		upstreamAt[mf.version] = mf.name
+	}
+	for row, forkFile := range upmergeMainFiles {
+		if current, ok := fileHash(forkFile); ok {
+			add(row, current)
 		}
-		out[version] = set
+		add(row, migrationPriorContentHashes[forkFile]...)
+		if name, ok := upstreamAt[row]; ok {
+			if current, ok := fileHash(name); ok {
+				add(row, current)
+			}
+		}
 	}
 	return out
 }

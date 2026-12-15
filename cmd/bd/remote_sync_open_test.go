@@ -151,6 +151,14 @@ func TestHandleRemoteMigrateGateJSON_DataBehind(t *testing.T) {
 			if strings.Contains(expected, "designated clone migrates") {
 				t.Errorf("expected = %q, still the blunt migrate-or-adopt framing", expected)
 			}
+			// The docs pointer is part of the same payload and was the one
+			// field the observed/expected rewrite left behind: the default
+			// anchor's ordering rule says `bd dolt pull` is refused on every
+			// pending-migration open, contradicting the option above. Pin it
+			// so the next rewrite of this arm cannot drop the pointer again.
+			if got, _ := obj["docs"].(string); got != dataBehindDocsURL {
+				t.Errorf("docs = %v, want the data-behind anchor %q", obj["docs"], dataBehindDocsURL)
+			}
 			// options must be the single measured remedy, and must not hand an
 			// agent either of the two dead ends.
 			rawOpts, ok := obj["options"].([]interface{})

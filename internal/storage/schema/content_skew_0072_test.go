@@ -10,10 +10,17 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 )
 
-// Every text migration 0072 has had before this lineage's current bytes
-// (gf-pu2 finding 2d): the fork's duplicate-numbered 0024, the fork's 0053 /
-// the pre-gf-4c9 0072 (what all four citadel stores recorded as row 72), and
-// the gf-4c9 row-1 bytes that this round's updated_at backfill replaced.
+// Every text the fork's add_comment_external_ref migration has had before
+// this lineage's current bytes (gf-pu2 finding 2d): the fork's
+// duplicate-numbered 0024, the fork's 0053 / the pre-gf-4c9 0072 (what every
+// store that migrated through the fork lineage before 2026-10-12 recorded as
+// row 72), and the gf-4c9 row-1 bytes that the updated_at backfill replaced.
+//
+// The file is numbered 0077 since the v1.4.0 upmerge; the cursor ROW these
+// hashes were recorded under is still 72 on every store the new binary has
+// not migrated yet, and that is the row the comparisons below are made at.
+// (After the reconcile a store re-records the file at row 77 with its
+// current bytes, so no prior hash ever stands at 77.)
 var hash0072Priors = []string{
 	"cc12cfba4fcd5e51d6059dafe58056ecc155f188f576258189e95515645e8c8b",
 	"ef072196333301e0fa50a0d6eac9f23f529da8e04b5586d96c753a37da0d78c2",
@@ -23,11 +30,12 @@ var hash0072Priors = []string{
 // TestContentHashSkewAcceptsEveryPriorContentOf0072 pins the registration
 // the 0072 backfill edit needs: the current bytes and every prior text are
 // one lineage — no skew in any pairing, equivalent to every reader — while
-// an unknown hash is still a fork and the sanction holds for version 72 only.
+// an unknown hash is still a fork and the sanction holds for row 72 only.
 // Without the registration a store that applied the old text (every live
-// store) would read as a schema fork against a fresh init of the new one.
+// store) would read as a schema fork against a fresh init of the new one,
+// for as long as either of them still carries the fork's row 72.
 func TestContentHashSkewAcceptsEveryPriorContentOf0072(t *testing.T) {
-	current := forkFileHash(t, mainSource, "0072_add_comment_external_ref.up.sql")
+	current := forkFileHash(t, mainSource, "0077_add_comment_external_ref.up.sql")
 	for _, prior := range hash0072Priors {
 		if current == prior {
 			t.Fatalf("0072 hashes %s, one of its registered priors; the registration records nothing", current)
@@ -57,7 +65,7 @@ func TestContentHashSkewAcceptsEveryPriorContentOf0072(t *testing.T) {
 // a remote at the current one opens without a skew refusal; unknown content
 // is still a fork.
 func TestSmartGateAllowsThe0072Lineage(t *testing.T) {
-	current := forkFileHash(t, mainSource, "0072_add_comment_external_ref.up.sql")
+	current := forkFileHash(t, mainSource, "0077_add_comment_external_ref.up.sql")
 	for _, prior := range hash0072Priors {
 		t.Run("prior "+prior[:8]+" here, current on the remote: allowed", func(t *testing.T) {
 			t.Setenv(SmartGateEnv, "1")
@@ -104,7 +112,7 @@ func TestSmartGateAllowsThe0072Lineage(t *testing.T) {
 // behavioral proof (two independent applies, identical bytes) is the embedded
 // dolt test TestMain0072BackfillsUpdatedAtFromCreatedAtDeterministically.
 func TestMigration0072BackfillsUpdatedAtDeterministically(t *testing.T) {
-	data, err := mainSource.files.ReadFile(mainSource.dir + "/0072_add_comment_external_ref.up.sql")
+	data, err := mainSource.files.ReadFile(mainSource.dir + "/0077_add_comment_external_ref.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}

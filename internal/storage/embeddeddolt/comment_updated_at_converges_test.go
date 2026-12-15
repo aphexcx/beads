@@ -20,7 +20,7 @@ import (
 
 // TestImportedCommentConvergesAcrossReplicas is the behavioral form of
 // gf-d7b finding 2k (the gf-c7n beads-vs-integrated gate's Major at
-// 0072_add_comment_external_ref.up.sql:76 with the comment writers): 0072
+// 0077_add_comment_external_ref.up.sql:76 with the comment writers): 0072
 // gave comments.updated_at a DEFAULT CURRENT_TIMESTAMP, and every comment
 // insert path left the column to that default, so the same historical
 // comment imported on two replicas at different wall times landed as the

@@ -22,6 +22,9 @@ func TestFirstTimeAuxRekeyRefusesDirtyEdits(t *testing.T) {
 			for _, table := range []string{"comments", "events"} {
 				t.Run(table, func(t *testing.T) {
 					db, mock := newMockDB(t)
+					// The pass reads @@dolt_transaction_commit before its
+					// first write (#4470); off, so nothing is suspended.
+					expectTransactionCommitRead(mock, 0)
 					for range 2 {
 						mock.ExpectQuery(`(?s)SELECT s\.table_name, s\.staged\s+FROM dolt_status s`).
 							WillReturnRows(sqlmock.NewRows([]string{"table_name", "staged"}).AddRow(table, false))
@@ -103,6 +106,9 @@ func TestFirstTimeAuxRekeyRefusesDirtyTablesAtMain52(t *testing.T) {
 	for _, name := range []string{"user_edits", "historical_failed_v53_shape"} {
 		t.Run(name, func(t *testing.T) {
 			db, mock := newMockDB(t)
+			// The pass reads @@dolt_transaction_commit before its first
+			// write (#4470); off, so nothing is suspended.
+			expectTransactionCommitRead(mock, 0)
 			for range 2 {
 				expectDirtyDoltStatusRow(mock, "comments", false)
 			}
@@ -144,7 +150,7 @@ const commentsRekeyUpdate = "UPDATE comments SET id = ?, updated_at = updated_at
 
 func expectCommentsSelect(mock sqlmock.Sqlmock) *sqlmock.ExpectedQuery {
 	return mock.ExpectQuery(regexp.QuoteMeta(
-		"SELECT id, issue_id, author, text, CAST(created_at AS CHAR) FROM comments"))
+		"SELECT id, issue_id, author, text, DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') FROM comments"))
 }
 
 // TestRekeyAuxRowTableConvergesRandomIDs verifies the core convergence: rows

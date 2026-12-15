@@ -15,9 +15,11 @@ import (
 
 const forkLineageCheckName = "Fork Migration Lineage"
 
-// CheckForkMigrationLineage verifies both the bd-dn6 fork renumbering
-// (main 0051-0054, ignored 0010-0011) and the 2026-08 upmerge renumbering
-// (main 0070-0073, ignored 0020-0022). The migration runner reconciles these
+// CheckForkMigrationLineage verifies the three fork renumberings: bd-dn6
+// (main 0051-0054, ignored 0010-0011), the 2026-08 upmerge (main 0070-0073,
+// ignored 0020-0022) and the v1.4.0 upmerge (main 0070-0073 to 0075-0078,
+// ignored 0025-0029 to upstream's 0025-0031 plus the fork's 0032-0034). The
+// migration runner reconciles these
 // cursors automatically; this check verifies the required schema effects
 // before reporting a pre-merge cursor as reconcilable, and verifies both
 // fork and upstream effects on a reconciled cursor. It catches silent skew
@@ -157,9 +159,9 @@ func classifyForkMigrationLineage(ctx context.Context, db schema.DBConn) (schema
 				"Pre-merge fork migration cursor detected (main=v%d, ignored=v%d)",
 				report.MainVersion, report.IgnoredVersion),
 			Detail: fmt.Sprintf(
-				"This database shows the %s %s. The next bd write command will reconcile the cursor and apply pending upstream migrations. Supported renumberings: bd-dn6 (fork 0051-0054 → 0070-0073, ignored 0010-0011 → 0020-0021 before the upmerge, now 0025-0026); 2026-08 upmerge (main 0070-0073 re-recorded after upstream 0056-0066, ignored 0020-0022 → 0025-0027); upstream-1.3.1 ignored base (rows 25-26 recorded by upstream v1.3.1 with the bytes this lineage ships as 0028-0029: rows 25 onward re-run as the fork's 0025-0029, no renumbering).",
+				"This database shows the %s %s. The next consented migration pass (`bd migrate schema`) will reconcile the cursor and apply the pending upstream migrations; a clone whose main chain is already current reconciles its clone-local chain on its next write. Supported renumberings: bd-dn6 (the fork's main 0051-0054 and ignored 0010-0011); 2026-08 upmerge (the fork's main 0070-0073 re-recorded after upstream 0056-0066, ignored 0020-0022); v1.4.0 upmerge (the fork's main 0070-0073 → 0075-0078 above upstream's 0067-0074, ignored 0025-0027 → 0032-0034 above upstream's 0025-0031).",
 				strings.Join(report.PreMergeSchemes, " and "), schemeWord),
-			Fix:      "Run any bd write command (e.g. `bd migrate`) with the new binary to reconcile.",
+			Fix:      "Run `bd migrate schema` with the new binary to reconcile (one-way: older bd builds refuse the migrated database).",
 			Category: CategoryData,
 		}
 	case schema.ForkLineageReconciled:
