@@ -163,6 +163,7 @@ go_test(
         "expected_revision_contract_test.go",
         "external_dependencies_test.go",
         "federation_credentials_test.go",
+        "fetched_migrated_remote_consent_test.go",
         "flatten_clone_local_fks_test.go",
         "fork_reconcile_e2e_test.go",
         "fork_reconcile_interrupted_e2e_test.go",

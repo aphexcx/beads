@@ -170,6 +170,8 @@ go_test(
         "dep_id_backfill_test.go",
         "dolt_ignore_seed_test.go",
         "events_preflip_seed_test.go",
+        "fast_forward_consent_sqlserver_test.go",
+        "fast_forward_consent_test.go",
         "fork_cursor_recovery_test.go",
         "fork_reconcile_atomic_test.go",
         "fork_reconcile_sqlserver_test.go",
