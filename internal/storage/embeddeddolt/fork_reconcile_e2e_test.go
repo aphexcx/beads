@@ -30,8 +30,8 @@ const migrationsDir = "../schema/migrations"
 //
 //   - upstream 0051-0053 and ignored 0010 actually applied (indexes exist,
 //     aux id DEFAULTs dropped) instead of being skipped as "already run"
-//   - the fork's DDL survived and its rows were re-recorded at 0070-0073 /
-//     0025-0026 with correct content hashes
+//   - the fork's DDL survived and its rows were re-recorded at 0075-0078 /
+//     0032-0033 with correct content hashes
 //   - the old fork numbers (51-54 / 10-11) now carry upstream hashes
 //   - a second MigrateUp is a clean no-op (reconciliation never re-fires)
 func TestForkLineageReconciliationEndToEnd(t *testing.T) {
@@ -61,14 +61,14 @@ func TestForkLineageReconciliationEndToEnd(t *testing.T) {
 		"upstream 0052":         {"schema_migrations", 52, "0052_add_date_indexes.up.sql"},
 		"upstream 0053":         {"schema_migrations", 53, "0053_repair_rig_wisps.up.sql"},
 		"upstream 0054":         {"schema_migrations", 54, "0054_add_lease_columns.up.sql"},
-		"fork 0070":             {"schema_migrations", 70, "0070_create_linear_label_snapshots.up.sql"},
-		"fork 0071":             {"schema_migrations", 71, "0071_linear_snapshots_dolt_ignore.up.sql"},
-		"fork 0072":             {"schema_migrations", 72, "0072_add_comment_external_ref.up.sql"},
-		"fork 0073":             {"schema_migrations", 73, "0073_create_attachments.up.sql"},
+		"fork 0075":             {"schema_migrations", 75, "0075_create_linear_label_snapshots.up.sql"},
+		"fork 0076":             {"schema_migrations", 76, "0076_linear_snapshots_dolt_ignore.up.sql"},
+		"fork 0077":             {"schema_migrations", 77, "0077_add_comment_external_ref.up.sql"},
+		"fork 0078":             {"schema_migrations", 78, "0078_create_attachments.up.sql"},
 		"upstream ignored 0010": {"ignored_schema_migrations", 10, "ignored/0010_drop_wisp_id_defaults.up.sql"},
 		"upstream ignored 0011": {"ignored_schema_migrations", 11, "ignored/0011_cleanup_orphaned_child_counters.up.sql"},
-		"fork ignored 0025":     {"ignored_schema_migrations", 25, "ignored/0025_create_linear_issue_snapshots.up.sql"},
-		"fork ignored 0026":     {"ignored_schema_migrations", 26, "ignored/0026_create_linear_project_snapshots.up.sql"},
+		"fork ignored 0032":     {"ignored_schema_migrations", 32, "ignored/0032_create_linear_issue_snapshots.up.sql"},
+		"fork ignored 0033":     {"ignored_schema_migrations", 33, "ignored/0033_create_linear_project_snapshots.up.sql"},
 	}
 	for desc, tc := range cursorHashes {
 		var recorded sql.NullString
@@ -209,10 +209,10 @@ func openPreMergeForkFixture(t *testing.T, ctx context.Context) (*sql.Conn, func
 	// renumbered files carry byte-identical content, so both the DDL and the
 	// recorded hashes match what the fork binary produced.
 	forkMain := map[int]string{
-		51: "0070_create_linear_label_snapshots.up.sql",
-		52: "0071_linear_snapshots_dolt_ignore.up.sql",
-		53: "0072_add_comment_external_ref.up.sql",
-		54: "0073_create_attachments.up.sql",
+		51: "0075_create_linear_label_snapshots.up.sql",
+		52: "0076_linear_snapshots_dolt_ignore.up.sql",
+		53: "0077_add_comment_external_ref.up.sql",
+		54: "0078_create_attachments.up.sql",
 	}
 	for _, v := range []int{51, 52, 53, 54} {
 		data := execFile(forkMain[v])
@@ -243,8 +243,8 @@ func openPreMergeForkFixture(t *testing.T, ctx context.Context) (*sql.Conn, func
 		exec("INSERT INTO ignored_schema_migrations (version, content_hash) VALUES (?, ?)", i+1, hex.EncodeToString(sum[:]))
 	}
 	forkIgnored := map[int]string{
-		10: "ignored/0025_create_linear_issue_snapshots.up.sql",
-		11: "ignored/0026_create_linear_project_snapshots.up.sql",
+		10: "ignored/0032_create_linear_issue_snapshots.up.sql",
+		11: "ignored/0033_create_linear_project_snapshots.up.sql",
 	}
 	for _, v := range []int{10, 11} {
 		data := execFile(forkIgnored[v])

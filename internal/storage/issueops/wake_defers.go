@@ -274,6 +274,11 @@ func wakeExpiredDefersInTable(ctx context.Context, tx DBTX, tables sqlbuild.Filt
 		if err := RecordEventInTx(ctx, tx, EventUpdate, id, DeferWakeActor); err != nil {
 			return woken, skipped, err
 		}
+		// The status flip is durable state, so the woken bead is versioned
+		// under the same system actor the event carries.
+		if err := RecordVersionInTx(ctx, tx, id, DeferWakeActor); err != nil {
+			return woken, skipped, err
+		}
 		woken = append(woken, id)
 	}
 	return woken, skipped, nil

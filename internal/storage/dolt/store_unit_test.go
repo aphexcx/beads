@@ -128,89 +128,6 @@ func TestExecContext_RollbackOnError(t *testing.T) {
 	}
 }
 
-// TestGetAdaptiveIDLength exercises every branch in getAdaptiveIDLengthFromTable.
-func TestGetAdaptiveIDLength(t *testing.T) {
-	db, cleanup := newTestDoltDB(t)
-	defer cleanup()
-
-	ctx := context.Background()
-
-	if _, err := db.ExecContext(ctx, "CREATE TABLE test_ids (id VARCHAR(255) NOT NULL)"); err != nil {
-		t.Fatalf("CREATE TABLE: %v", err)
-	}
-
-	populate := func(n int) {
-		t.Helper()
-		if _, err := db.ExecContext(ctx, "DELETE FROM test_ids"); err != nil {
-			t.Fatalf("DELETE: %v", err)
-		}
-		// Bulk-insert in a single transaction so large counts stay fast.
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatalf("BeginTx: %v", err)
-		}
-		for i := 0; i < n; i++ {
-			if _, err := tx.ExecContext(ctx, "INSERT INTO test_ids VALUES (?)", fmt.Sprintf("pfx-%06d", i)); err != nil {
-				_ = tx.Rollback()
-				t.Fatalf("INSERT %d: %v", i, err)
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			t.Fatalf("Commit: %v", err)
-		}
-	}
-
-	tests := []struct {
-		count   int
-		wantLen int
-	}{
-		{0, 4},
-		{50, 4},
-		{99, 4},
-		{100, 5},
-		{500, 5},
-		{999, 5},
-		{1000, 6},
-		{5000, 6},
-		{9999, 6},
-		{10000, 7},
-	}
-
-	for _, tt := range tests {
-		populate(tt.count)
-		tx, err := db.BeginTx(ctx, nil)
-		if err != nil {
-			t.Fatalf("count=%d: BeginTx: %v", tt.count, err)
-		}
-		got := getAdaptiveIDLengthFromTable(ctx, tx, "test_ids", "pfx-")
-		_ = tx.Rollback()
-		if got != tt.wantLen {
-			t.Errorf("count=%d: want length %d, got %d", tt.count, tt.wantLen, got)
-		}
-	}
-}
-
-// TestGetAdaptiveIDLength_QueryError verifies the fallback when the query fails
-// (e.g. the table does not exist).
-func TestGetAdaptiveIDLength_QueryError(t *testing.T) {
-	db, cleanup := newTestDoltDB(t)
-	defer cleanup()
-
-	ctx := context.Background()
-
-	tx, err := db.BeginTx(ctx, nil)
-	if err != nil {
-		t.Fatalf("BeginTx: %v", err)
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	// Table does not exist — function must return the safe default of 4.
-	got := getAdaptiveIDLengthFromTable(ctx, tx, "nonexistent_table", "pfx-")
-	if got != 4 {
-		t.Errorf("expected fallback length 4, got %d", got)
-	}
-}
-
 // TestApplyConfigDefaults_TestModeUseSentinelPort verifies that
 // applyConfigDefaults uses sentinel port 1 when BEADS_TEST_MODE=1 but
 // BEADS_DOLT_PORT is not set, preventing accidental connections to
@@ -798,4 +715,31 @@ func TestShouldStopAutoStartedServerOnClose(t *testing.T) {
 			t.Fatal("expected test database names to keep auto-start cleanup enabled")
 		}
 	})
+}
+
+// wy-sbgucn: PoolReadTimeoutFallback replaces the built-in 10s pool read
+// deadline only when nothing set PoolReadTimeout; an explicit setting wins.
+func TestBuildServerDSN_PoolReadTimeoutFallback(t *testing.T) {
+	base := &Config{ServerHost: "127.0.0.1", ServerPort: 13390, ServerUser: "root", Database: "wy"}
+	parse := func(cfg *Config) time.Duration {
+		t.Helper()
+		parsed, err := mysql.ParseDSN(buildServerDSN(cfg, cfg.Database))
+		if err != nil {
+			t.Fatalf("ParseDSN: %v", err)
+		}
+		return parsed.ReadTimeout
+	}
+	if got := parse(base); got != defaultPoolReadTimeout {
+		t.Fatalf("no settings: ReadTimeout = %v, want built-in %v", got, defaultPoolReadTimeout)
+	}
+	fb := *base
+	fb.PoolReadTimeoutFallback = 5 * time.Minute
+	if got := parse(&fb); got != 5*time.Minute {
+		t.Fatalf("fallback only: ReadTimeout = %v, want 5m", got)
+	}
+	explicit := fb
+	explicit.PoolReadTimeout = 20 * time.Second
+	if got := parse(&explicit); got != 20*time.Second {
+		t.Fatalf("explicit + fallback: ReadTimeout = %v, want the explicit 20s", got)
+	}
 }

@@ -98,6 +98,10 @@ func testInterruptedCursorRestore(t *testing.T, after string, tracked bool) {
 		"CREATE TABLE events (id INT PRIMARY KEY)",
 		"CREATE TABLE bd_events_journal (id INT PRIMARY KEY)",
 		"CREATE TABLE bd_events_seq (id INT PRIMARY KEY)",
+		// upstream v1.4.0: wisp_id_tombstones (ignored 0030) joins the
+		// sentinel-floored set; a fixture without it reads its cursor as 29
+		// and replays from 0030.
+		"CREATE TABLE wisp_id_tombstones (id INT PRIMARY KEY)",
 		"CREATE TABLE leases (id INT PRIMARY KEY, granted_node TEXT)",
 	} {
 		if _, err := db.ExecContext(ctx, query); err != nil {

@@ -74,9 +74,27 @@ type WorkspaceProvider interface {
 
 // WorkspaceDirOf returns the .beads directory a provider names, or "" when
 // it names none.
+//
+// It looks through decorators: a wrapper that does not forward WorkspaceDir
+// itself but can be peeled (ProviderUnwrapper) is peeled, and the first layer
+// that names a workspace answers. Upstream adds wrappers the fork's sweep has
+// never met (the external-capability policy layer every proxied command now
+// passes through embeds the bare provider interface, which hides the method),
+// and a wrapper that hid the workspace would silently stop the dated-defer
+// wake for that whole path. The walk is bounded so a decorator that unwraps
+// to itself cannot spin.
 func WorkspaceDirOf(p UnitOfWorkProvider) string {
-	if wp, ok := p.(WorkspaceProvider); ok {
-		return wp.WorkspaceDir()
+	for depth := 0; p != nil && depth < 16; depth++ {
+		if wp, ok := p.(WorkspaceProvider); ok {
+			if dir := wp.WorkspaceDir(); dir != "" {
+				return dir
+			}
+		}
+		u, ok := p.(ProviderUnwrapper)
+		if !ok {
+			return ""
+		}
+		p = u.Unwrap()
 	}
 	return ""
 }

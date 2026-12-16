@@ -37,7 +37,7 @@ const smartGateDefaultRemote = "origin"
 // 0005, 0009, 0010, 0021, 0037, 0043 — the frozen pre-guard set in
 // migrations/nondeterminism-allowlist.txt, excluding the query-time-safe VIEW in
 // 0017, the dolt-ignored local-only tables, and the DDL-only fork attachments
-// table 0073 whose application is byte-identical across clones).
+// table 0078 whose application is byte-identical across clones).
 //
 // A database already at or above this version has applied every non-deterministic
 // migration, so its *pending* migrations are all deterministic by construction —
@@ -203,6 +203,15 @@ type FastForwardAdopter struct {
 	// invoking FastForward and falls back to the destructive smartAdopt
 	// directive instead of attempting (and failing) the write.
 	ReadOnly bool
+	// RemoteSync marks an open made by the remote-sync command itself
+	// (`bd dolt pull`: embeddeddolt's openRemoteSync, server mode's
+	// Config.RemoteSyncOpen). Fork patch: the automatic fast-forward moves
+	// this clone's schema one way, so every other command needs the
+	// migration consent before it runs; the pull is the operator asking for
+	// the remote's state and needs no second consent. Unset (false) is the
+	// safe default: an injection site that never sets it asks first. See
+	// fast_forward_consent.go.
+	RemoteSync bool
 }
 
 // routeAdoptFastForward reports whether a remote-ahead, no-skew case
@@ -251,9 +260,8 @@ func routeAdoptFastForward(ctx context.Context, db DBConn, ref string, adopt *Fa
 // to read and routing stays exactly as it was before this check existed. (The
 // shared unit-of-work provider's injection site wires AheadBehind only; every
 // other callback stays nil there deliberately, so no new auto-write path
-// opens.) With only
-// IsStrictAncestor wired, the fact narrows to the ahead == 0 shape; the
-// diverged shape then reads "not behind", which is the pre-widening
+// opens.) With only IsStrictAncestor wired, the fact narrows to the ahead == 0
+// shape; the diverged shape then reads "not behind", which is the pre-widening
 // behavior rather than a new hazard.
 //
 // Unlike routeAdoptFastForward, a query error is NOT folded into "false":

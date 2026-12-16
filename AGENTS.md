@@ -1,513 +1,245 @@
-# Agent Instructions
+# Beads — Contributor Agent Instructions
 
-<!-- bd-doctor-divergence: ok -->
+This file is for agents and humans **developing beads** (`bd`). If you are
+using `bd` to track work in your own project, read the user docs instead:
+[docs site](https://beads.gascity.com/) and
+[IDE and agent setup](docs/getting-started/ide-setup.md).
 
-See [AGENT_INSTRUCTIONS.md](AGENT_INSTRUCTIONS.md) for full instructions.
+<!-- Contributor-only file. Do not run `bd setup` or `bd init` against this
+checkout: they would inject the end-user beads integration block here. -->
 
-This file exists for compatibility with tools that look for AGENTS.md.
+Nested `AGENTS.md` files hold area-specific rules; the routing table at the
+end lists them. `CLAUDE.md` files are symlinks to their sibling `AGENTS.md`.
 
-The marker above tells `bd doctor` that the intentional divergence between
-this file and `CLAUDE.md` (different audiences, different reading orders) is
-expected and should not be flagged.
+## How work flows here
 
-## Key Sections
+GitHub Issues is the public tracker. Use an issue when it adds context
+reviewers need: a user-visible bug, a behavior or design change worth
+discussing, or work that spans several PRs. The issue carries the
+reproduction, impact, and evidence for a bug, or the motivation, impact, risk,
+and verification plan for a change. Small, self-explanatory changes (typos,
+flaky tests, refactors, CI or docs tweaks) can go straight to a PR whose body
+explains the why.
 
-- **Issue Tracking** - How to use bd for work management
-- **Development Guidelines** - Code standards and testing
-- **Project Scope** - Read [engdocs/PROJECT_CHARTER.md](engdocs/PROJECT_CHARTER.md) before adding new feature surface area
-- **Visual Design System** - Status icons, colors, and semantic styling for CLI output
-- **Contributor Protection** - Read [CONTRIBUTING.md](CONTRIBUTING.md) before handling external PRs
-- **Maintainer PR Guidelines** - Read [PR_MAINTAINER_GUIDELINES.md](PR_MAINTAINER_GUIDELINES.md) before triaging, landing, or closing PRs
+1. If the change warrants an issue, find or file one with the bug or feature
+   form. It does not need maintainer approval first; file it before or
+   alongside the PR.
+2. Work on a branch, open a PR against `main` (its body says
+   `Closes #<issue>` when there is one), and let CI and review run.
+3. Maintainers triage issues with `status/needs-triage`, `status/needs-info`,
+   `status/needs-repro`, `status/needs-design`, and `status/accepted`
+   (confirmed); see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Project Scope
+Maintainers also keep an internal bd ledger. It is optional for contributors
+and not a substitute for the GitHub issue.
 
-Before adding new feature surface area, read
-[engdocs/PROJECT_CHARTER.md](engdocs/PROJECT_CHARTER.md). Beads owns issue tracking
-primitives and should not encode orchestration-layer policy, become a storage
-engine, or casually expand the database schema when metadata would work.
+## Agent contribution policy
 
-## PR Safety for Agents
+- File an issue when the change warrants one (see above). When you do, use
+  the bug or feature form fields, fill each from evidence, and answer
+  `NOT_ENOUGH_INFO` where the evidence runs out.
+- A human reviews and stands behind every issue and PR an agent drafts.
+  Evidence that the change works end-to-end is required; "unit tests pass"
+  alone is not evidence.
+- Before implementing work, opening a PR, or merging/closing a PR, run the PR
+  preflight:
+  ```bash
+  scripts/pr-preflight.sh --search "<topic keywords>" --repo gastownhall/beads
+  scripts/pr-preflight.sh <pr-number> --repo gastownhall/beads
+  ```
+  The preflight is the agent gate for PR handling; do not rely on
+  auto-discovery of CONTRIBUTING.md.
+- Use `gh` for GitHub issues and PRs, not browser tools. Write PR, issue,
+  comment, and review bodies to a file, run `scripts/gh-body-lint <body-file>`,
+  and pass the file with `gh ... --body-file`. Sign agent-written GitHub
+  comments and reviews per [engdocs/AGENT_SIGNING.md](engdocs/AGENT_SIGNING.md).
 
-Before triaging, reviewing, landing, closing, or otherwise maintaining PRs, read
+## Contributor protection
+
+External contributor PRs have priority. Read [CONTRIBUTING.md](CONTRIBUTING.md)
+— it contains promises we've made to contributors — and, before triaging,
+reviewing, landing, closing, or otherwise maintaining PRs,
 [PR_MAINTAINER_GUIDELINES.md](PR_MAINTAINER_GUIDELINES.md). The maintainer
 policy is to maximize community throughput: find useful contributor value,
 absorb or transform it locally when practical, preserve attribution, and use
 request-changes only as a last resort.
 
-Before implementing work, opening a PR, or merging/closing a PR, run the PR
-preflight:
-```bash
-scripts/pr-preflight.sh --search "<topic keywords>" --repo gastownhall/beads
-scripts/pr-preflight.sh <pr-number> --repo gastownhall/beads
-```
+Before implementing any feature or fix, check for existing open PRs on the
+same topic. If one exists:
 
-External contributor PRs have priority. Review and build on their branch when
-possible, preserve their tests and attribution, and never close or supersede
-their PR silently. If a rewrite is unavoidable, explain why on the original PR
-and credit their design/tests.
+1. **Review it first** — read the diff, understand the approach.
+2. **Build on their work, don't rewrite it** — check out their branch,
+   fix/adapt as needed.
+3. **Preserve their tests** — keep them unless they're wrong.
+4. **Attribute properly** — `Co-authored-by:` in commits, reference their PR.
+5. **Never close or supersede their PR silently.** If a rewrite is
+   unavoidable, explain why on the original PR and credit their design/tests.
 
-## Visual Design Anti-Patterns
+## Scope: where a change belongs
 
-**NEVER use emoji-style icons** (🔴🟠🟡🔵⚪) in CLI output. They cause cognitive overload.
+Read [engdocs/PROJECT_CHARTER.md](engdocs/PROJECT_CHARTER.md) before adding
+feature surface area. Beads owns issue tracking primitives and should not
+encode orchestration-layer policy, become a storage engine, or casually expand
+the database schema when metadata would work. Prefer, in order: issue
+metadata over new fields, a flag on an existing command over a new command,
+an integration or plugin over core, and leave orchestration policy to the
+orchestration layer.
 
-**ALWAYS use small Unicode symbols** with semantic colors (status uses symbols; priority uses labels):
-- Status: `○ ◐ ● ✓ ❄`
-- Priority: `P0`–`P4` label with color (no status glyph)
+**Storage boundary.** Beads talks to storage through a driver interface
+(`dolthub/driver` for Dolt). Do not add beads-side flocks, engine
+introspection, storage-specific retry or crash-recovery logic, or public SDK
+return types that leak driver internals. If the boundary is too narrow, widen
+the interface or route the issue to the driver instead of patching around it
+in beads. One maintainer-granted exception: `databaseLocked` in
+`internal/doltserver` takes a shared, non-blocking lock on Dolt's own
+`.dolt/noms/LOCK` and releases it at once (it never creates or writes the
+file), only to decide whether the workspace's Dolt database directory (the
+store's CLI directory: `.beads/dolt/<db>` by default, or `<db>` under a
+custom `dolt_data_dir` or under the shared server's data directory) is served
+by a live dolt process, so bd runs the dolt CLI there only for a served
+directory. A busy lock (another process holds it, as every dolt process with
+the database open does) counts as served. A probe
+that cannot open the file, or whose lock call fails for any other reason,
+counts as not served, which sends bd through the SQL server (the safe
+direction). The exception ends once the Dolt driver can report whether a
+directory is served, and covers no other lock (the test-only
+`testutil.HoldDoltDatabaseLock` is outside it). The same proof also reads
+Dolt's `.dolt/sql-server.info` for the port and PID it names, as the dolt CLI
+does, the way bd already reads the remotes in Dolt's repo state file
+(`PersistedRemoteInfos`). `bd doctor` support for
+embedded mode is enabled one subcommand at a time, each human-vetted
+(GH#3794): do not lift the embedded-mode gate in
+`cmd/bd/doctor.go` wholesale, and keep database-layer checks and fixes
+server-gated until the driver interface covers them.
 
-See [AGENT_INSTRUCTIONS.md](AGENT_INSTRUCTIONS.md) for full development guidelines.
+**Layering.** Schema → `internal/storage/issueops` → `cmd/bd`. Add new
+primitives at the lowest layer first, one layer per PR, stacked when a fix
+spans layers. See
+[CONTRIBUTING_PR_GUIDELINES.md](CONTRIBUTING_PR_GUIDELINES.md).
 
-## Storage Boundary
+## Build, test, lint
 
-The canonical storage boundary is in
-[engdocs/PROJECT_CHARTER.md](engdocs/PROJECT_CHARTER.md#storage-boundary). In short:
-Beads talks to storage through a driver interface (`dolthub/driver` for Dolt).
-Do not add beads-side flocks, engine introspection, storage-specific retry or
-crash-recovery logic, or public SDK return types that leak driver internals.
-If the boundary is too narrow, widen the interface or route the issue to the
-driver instead of patching around it in beads.
-
-A live application of this rule: `bd doctor` support for embedded mode is
-enabled one subcommand at a time, each human-vetted (GH#3794). Do not lift the
-embedded-mode gate in `cmd/bd/doctor.go` wholesale, and keep database-layer
-checks and fixes server-gated until the driver interface covers them.
-
-## Agent Warning: Interactive Commands
-
-**DO NOT use `bd edit`** - it opens an interactive editor ($EDITOR) which AI agents cannot use.
-
-Use `bd update` with flags instead:
-```bash
-bd update <id> --description "new description"
-bd update <id> --title "new title"
-bd update <id> --design "design notes"
-bd update <id> --notes "additional notes"
-bd update <id> --acceptance "acceptance criteria"
-
-# Use stdin for descriptions with special characters (backticks, !, nested quotes)
-echo 'Description with `backticks` and "quotes"' | bd create "Title" --description=-
-echo 'Updated text' | bd update <id> --description=-
-```
-
-## Testing
-
-Use [engdocs/TESTING.md](engdocs/TESTING.md) for the canonical commands,
-test-design guidance, and PR-readiness gates.
-
-## Citadel Codex lane environment recipe
-
-Last checked: 2026-09-14 for `aphexcx/beads`, base
-`integrated-20260831` at `ca61b9bbcccb346a5c2a39d1593eec26c7926318`.
-Citadel dispatches should link to this section. These are host and fork facts
-from the five 2026-09-12 rounds, not upstream requirements. The 14 facts below
-name the papercuts they retire; records live in the city's `.papercuts.jsonl`.
-Use [engdocs/TESTING.md](engdocs/TESTING.md) for test selection.
-
-### 1. Use the assigned fork workspace
-
-When a beads assignment explicitly calls for a cross-repository checkout,
-fetch `origin integrated-20260831` from `/Users/tailor512/code/beads` and create
-the assigned branch under `/Users/tailor512/code/beads-wt/<bead-id>`. Record the
-fetched base SHA and compare the branch with `gc.work_branch`, updating that
-metadata through GC if needed. The gascity-packs lane is a different repository;
-leave that lane and the human clone checkouts untouched. This is the explicit
-bead-specific workspace exception, not a general instruction to create worktrees.
-Retires: `pc_dee0377ecf38`.
-
-### 2. Source the Go build flags
-
-Use `gms_pure_go` for both vet and test: the default CGO regex path needs
-`go-icu-regex`'s `unicode/regex.h`, absent from this host's default include paths.
-Source [.buildflags](.buildflags) in the command's shell; it exports the tag in
-`GOFLAGS`. For explicit tags, compose them as `-tags=gms_pure_go,integration`.
-Retires: `pc_9290edaca46c`.
+Bazel is the build and test system: CI gates on the `bazel test` lanes in
+`.github/workflows/bazel.yml`, and nogo (lint + vet), gofmt and the repository
+guards exist only as Bazel targets. Install
+[Bazelisk](https://github.com/bazelbuild/bazelisk) as `bazel`; the pre-commit
+and pre-push hooks need it.
 
 ```bash
-(
-  source .buildflags
-  go vet ./...
-  env -u BEADS_DOLT_SERVER_PORT -u BEADS_DOLT_PORT \
-    go test -tags=gms_pure_go ./test/docsync
-)
+make test          # bazel test //... --config=ci: the CI test lane (nogo, gofmt, guards, unit tests)
+make check         # testing.Short policy + make ci-pr-lint + make test
+make ci-pr-lint    # nogo lint + vet gate, native plus windows/darwin
+make check-docs    # bazel docsync + doc freshness, then the CLI flag check
+make bazel-sync    # after adding/removing/renaming Go files or changing imports/go.mod
+make install       # build and install bd to ~/.local/bin (canonical)
 ```
 
-### 3. Own the SQL test server
-
-Run SQL-server tests on a disposable, test-owned `dolt sql-server`, bound to
-`127.0.0.1` on a free port, with temporary data and home directories, a readiness
-check, and cleanup of that exact child process. The OrbStack Docker socket may
-be unavailable. The existing `startScratchDoltServer` in
-`internal/storage/schema/fork_reconcile_sqlserver_test.go` implements this
-lifecycle; its tests need the local `dolt` binary and must actually run rather
-than skip when supplying integration evidence. Retires: `pc_a7caea63ea55`.
-
-Set `BEADS_TEST_SERVER=1` explicitly in the test/client process, alongside
-`BEADS_TEST_MODE=1`, only after establishing ownership of the disposable server:
-test-prefixed databases can otherwise be refused even on the intended fixture.
-These flags do not redirect a connection or make a live server disposable.
-Retires: `pc_340a5f16101b`.
-
-### 4. Clear the live port before test subprocesses
-
-Unset both ambient `BEADS_DOLT_SERVER_PORT` and legacy `BEADS_DOLT_PORT` for
-test subprocesses: this lane can inherit the live server's port `10232`, and
-direct package tests do not all sanitize it. Let a test-owned helper choose
-its port; if a fixture client requires port variables, set them only to the
-verified disposable server's port after clearing the inherited values.
-Retires: `pc_687cae568aaa`.
-
-```bash
-env -u BEADS_DOLT_SERVER_PORT -u BEADS_DOLT_PORT \
-  BEADS_TEST_MODE=1 BEADS_TEST_SERVER=1 \
-  go test -tags=gms_pure_go -count=1 -v \
-    ./internal/storage/schema -run '^TestForkReconcile_.*OnSQLServer$'
-```
-
-Check the verbose output for actual runs and named skips. The ordinary
-`scripts/test.sh` runner deliberately defaults to skipping Dolt; consult its
-documented opt-ins when choosing that runner.
-
-### 5. Keep source-only Git hooks process-local
-
-For an authorized source-only commit or push, use `git -c
-core.hooksPath=/dev/null` after running the relevant checks directly:
-`.githooks/pre-commit`, `prepare-commit-msg`, and `pre-push` invoke installed
-`bd` against repository state, including for non-Go commits. Do not persist a
-hooksPath change or edit the hooks. Retires: `pc_3b8598004f18`, `pc_80035df1c222`.
-
-```bash
-git -c core.hooksPath=/dev/null commit -F "$commit_message_file"
-```
-
-### 6. Use the stored aphexcx identity for the fork
-
-The lane's session credential resolved to `citadel-mayor`, which lacks fork
-write access; the SSH alternative had no authorized key. Use the stored
-`aphexcx` login process-locally for both HTTPS Git and `gh`, and verify the login
-name without printing credentials. Clear ambient token overrides when loading
-the profile. Never write the loaded token to a file, remote URL, or evidence,
-and do not switch shared authentication state. Retires: `pc_d0bf719fcdc1`,
-`pc_f12bf25c0676`, `pc_cd45d4de133c`.
-
-After validation and review, this subshell pushes the current assigned branch;
-run it only in that branch's beads worktree. Prepare `pr_body_file` beforehand
-and keep the PR draft for the mayor's gate, Fable read, and Afik's merge word.
-
-```bash
-(
-  set +x
-  set -e
-  unset GH_TOKEN GITHUB_TOKEN
-  export GH_CONFIG_DIR=/Users/tailor512/.config/gh-aphexcx
-  GH_TOKEN="$(gh auth token --hostname github.com --user aphexcx)"
-  test -n "$GH_TOKEN"
-  export GH_TOKEN
-  test "$(gh api user --jq .login)" = aphexcx
-  lane_branch="$(git branch --show-current)"
-  test -n "$lane_branch"
-  git -c core.hooksPath=/dev/null -c credential.helper= \
-    -c 'credential.helper=!gh auth git-credential' \
-    push -u origin "HEAD:refs/heads/$lane_branch"
-  gh pr create --repo aphexcx/beads --base integrated-20260831 \
-    --head "$lane_branch" --draft --title "$pr_title" --body-file "$pr_body_file"
-)
-```
-
-### 7. Select Bash 5 for scripts using mapfile
-
-`/usr/bin/env bash` resolves to macOS Bash 3.2 in this lane; it lacks `mapfile`,
-which `scripts/check-build-tags.sh` needs. The installed Bash 5.3.3 was verified
-at the path below on the date above. Recheck its version if the Nix store
-changes; do not assume `/opt/homebrew/bin/bash` exists. Put the Bash 5 directory
-first on the command's `PATH` so nested env-bash scripts also use it.
-Retires: `pc_f05016715a76`.
-
-```bash
-lane_bash=/nix/store/i2yfb9hqscbws8nqw7hkdq811x5fyc1n-bash-5.3p3/bin/bash
-"$lane_bash" --version
-env PATH="$(dirname "$lane_bash"):$PATH" make ci-pr-policy
-```
-
-### 8. Extract regular files for base comparisons
-
-Filter a `git archive` extraction to regular files and directories: tracked
-absolute `.claude/skills` symlinks point outside the tree and safe tar extraction
-rejects them. A source comparison does not need those external skill targets.
-Retires: `pc_487e31dda5de`, `pc_fb324f51c6c5`.
-
-```bash
-python3 - <<'PY'
-import io
-import subprocess
-import tarfile
-import tempfile
-
-base_ref = "ca61b9bbcccb346a5c2a39d1593eec26c7926318"  # Use the recorded base.
-archive = subprocess.check_output(["git", "archive", base_ref])
-base_dir = tempfile.mkdtemp(prefix="beads-source-base-")
-with tarfile.open(fileobj=io.BytesIO(archive)) as source:
-    members = [entry for entry in source if entry.isfile() or entry.isdir()]
-    source.extractall(base_dir, members=members, filter="data")
-print(base_dir)
-PY
-```
-
-### 9. Serialize Go lint and isolate its cache
-
-Wait for each `golangci-lint` invocation to finish before starting another,
-including `make ci-pr-lint`: its linter refuses a parallel run. Shared cache
-diagnostics can name a sibling worktree even when `go list` resolves the current
-checkout. Use one task-local `GOLANGCI_LINT_CACHE` for sequential invocations,
-and `BD_LINT_NEW_FROM_MERGE_BASE=origin/integrated-20260831` for the PR wrapper's
-intended scope. Retires: `pc_4fc96e5c0d1d`, `pc_b7a4a128d24b`.
-
-### 10. Discover files without unmatched zsh globs
-
-Use `rg --files scripts` and pass discovered, quoted paths to subsequent reads:
-zsh aborts an unmatched glob such as `scripts/ci-pr-lint*` before the command
-runs. Retires: `pc_ff6a923455eb`.
-
-### 11. Distinguish recorded base failures from regressions
-
-At `ca61b9bbc`, `make test` reproduced two `internal/storage/uow` failures:
-`TestInitSchemaAcquiresMigrationLockBeforeBootstrapDDL` and
-`TestInitSchemaConvergenceProbeRunsWithNoSessionDatabase`. Both report
-`uow pin connection: expected a connection to be available` instead of the
-migration sentinel. Compare against the same recorded base and keep the logs;
-these observations are not permission to dismiss a new failure.
-Retires: `pc_71dd7b139964`, `pc_b191ee6ca43e`.
-
-That base also fails `scripts/check-testing-short.sh` and its
-`TestCheckTestingShort*` regression. The fix is
-[aphexcx/beads#5](https://github.com/aphexcx/beads/pull/5), still OPEN/DRAFT on
-2026-09-14 and awaiting Afik's merge word. Treat this as a known base failure
-until that fix lands; recheck the new base afterward. Retires: `pc_9302145f10b2`.
-
-### 12. Provision the Linear fixtures and report body failures
-
-The local fixture sites are `setupLabelSyncTest` in
-`cmd/bd/linear_roundtrip_test.go` (the `integration` tag), `newPullProjectsEnv`
-in `internal/linear/project_pull_integration_test.go`, and the four snapshot
-CRUD/empty cases in `internal/storage/embeddeddolt/linear_{issue,project}_snapshots_test.go`.
-They need initialized disposable Dolt fixtures, not live Linear credentials.
-PR #5 introduces the named `BEADS_TEST_SKIP=linear-fixture` opt-out; do not
-assume that helper exists on `ca61b9bbc` or count skipped cases as exercised.
-
-With initialized fixtures, the eight label roundtrip cases reached their bodies
-but failed because existing issue literals omit `IssueType`; the unchanged base
-reproduced this. Retires: `pc_f1c0f7dcbe75`.
-The unchanged `TestLinearSyncRequestProfile`, with `BEADS_PROFILE_N=10`, imported
-all ten issues then failed when its HTTP mock rejected `TeamLabels` with HTTP
-400. Its normal 300-issue workload retains a large-fixture short-mode skip.
-Provisioning the fixture does not repair either body failure; report them
-separately from prerequisite skips. Retires: `pc_1478ee93ef58`.
-
-### 13. Resolve each skill's own catalog root
-
-Expand the root alias attached to the specific skill using the current session's
-skill-roots table, then read that skill's `SKILL.md`: skills can live under
-different roots. For example, an `r1/openai-docs/SKILL.md` entry must use `r1`,
-not another skill's `.agents` root. Alias numbers are session-specific.
-Retires: `pc_3b87f44693c1`.
-
-### 14. Retain optional evidence when cleanup is refused
-
-Keep the task-created archive or lint cache and record its path if a command
-guard refuses optional cleanup: deleting generated evidence is not required
-for a valid comparison or handoff. Do not work around the guard.
-Retires: `pc_3b1d58f34fed`, `pc_487e31dda5de`.
-
-## Non-Interactive Shell Commands
-
-**ALWAYS use non-interactive flags** with file operations to avoid hanging on confirmation prompts.
-
-Shell commands like `cp`, `mv`, and `rm` may be aliased to include `-i` (interactive) mode on some systems, causing the agent to hang indefinitely waiting for y/n input.
-
-**Use these forms instead:**
-```bash
-# Force overwrite without prompting
-cp -f source dest           # NOT: cp source dest
-mv -f source dest           # NOT: mv source dest
-rm -f file                  # NOT: rm file
-
-# For recursive operations
-rm -rf directory            # NOT: rm -r directory
-cp -rf source dest          # NOT: cp -r source dest
-```
-
-**Other commands that may prompt:**
-- `scp` - use `-o BatchMode=yes` for non-interactive
-- `ssh` - use `-o BatchMode=yes` to fail instead of prompting
-- `apt-get` - use `-y` flag
-- `brew` - use `HOMEBREW_NO_AUTO_UPDATE=1` env var
-
-## Landing the Plane (Session Completion)
-
-**When ending a work session** (or when the user says "let's land the
-plane"), you MUST complete ALL steps below. Work is NOT complete until
-`git push` succeeds.
-
-**MANDATORY WORKFLOW:**
-
-1. **File issues for remaining work** - Create issues for anything that needs follow-up
-2. **Run quality gates** (if code changed):
-   - `make ci-pr-lint` (required zero-finding formatting and lint wrapper)
-   - `make test` (and `make test-icu-path` only if you intentionally need the ICU regex path)
-   - File a P0 issue if quality gates are broken
-3. **Update issue status** - Close finished work, update in-progress items
-4. **PUSH TO REMOTE** - This is MANDATORY:
-   ```bash
-   git pull --rebase
-   git push
-   git status  # MUST show "up to date with origin"
-   ```
-5. **Clean up**:
-   ```bash
-   git stash clear                    # Remove old stashes
-   git remote prune origin            # Clean up deleted remote branches
-   ```
-6. **Verify** - All changes committed AND pushed, no untracked files remain
-7. **Hand off** - Choose a follow-up issue and give the user a prompt for
-   the next session, e.g. "Continue work on bd-X: [issue title]. [Brief
-   context about what's been done and what's next]"
-
-**CRITICAL RULES:**
-- Work is NOT complete until `git push` succeeds
-- NEVER stop before pushing - that leaves work stranded locally
-- NEVER say "ready to push when you are" - YOU must push
-- If push fails, resolve and retry until it succeeds
-
-Close with a summary for the user: what was completed this session, issues
-filed for follow-up, quality-gate status, confirmation everything is pushed,
-and the recommended prompt for the next session.
-
-<!-- BEGIN BEADS INTEGRATION v:1 profile:full hash:bacef91e -->
-## Issue Tracking with bd (beads)
-
-**IMPORTANT**: This project uses **bd (beads)** for ALL issue tracking. Do NOT use markdown TODOs, task lists, or other tracking methods.
-
-### Why bd?
-
-- Dependency-aware: Track blockers and relationships between issues
-- Git-friendly: Dolt-powered version control with native sync
-- Agent-optimized: JSON output, ready work detection, discovered-from links
-- Prevents duplicate tracking systems and confusion
-
-### Quick Start
-
-**Check for ready work:**
-
-```bash
-bd ready --json
-```
-
-**Create new issues:**
-
-```bash
-bd create "Issue title" --description="Detailed context" -t bug|feature|task -p 0-4 --json
-bd create "Issue title" --description="What this issue is about" -p 1 --deps discovered-from:bd-123 --json
-```
-
-**Claim and update:**
-
-```bash
-bd update <id> --claim --json
-bd update bd-42 --priority 1 --json
-```
-
-**Complete work:**
-
-```bash
-bd close bd-42 --reason "Completed" --json
-```
-
-### Issue Types
-
-- `bug` - Something broken
-- `feature` - New functionality
-- `task` - Work item (tests, docs, refactoring)
-- `epic` - Large feature with subtasks
-- `chore` - Maintenance (dependencies, tooling)
-
-### Priorities
-
-- `0` - Critical (security, data loss, broken builds)
-- `1` - High (major features, important bugs)
-- `2` - Medium (default, nice-to-have)
-- `3` - Low (polish, optimization)
-- `4` - Backlog (future ideas)
-
-### Workflow for AI Agents
-
-1. **Check ready work**: `bd ready` shows unblocked issues
-2. **Claim your task atomically**: `bd update <id> --claim`
-3. **Work on it**: Implement, test, document
-4. **Discover new work?** Create linked issue:
-   - `bd create "Found bug" --description="Details about what was found" -p 1 --deps discovered-from:<parent-id>`
-5. **Complete**: `bd close <id> --reason "Done"`
-
-### Quality
-- Use `--acceptance` and `--design` fields when creating issues
-- Use `--validate` to check description completeness
-
-### Lifecycle
-- `bd defer <id>` / `bd supersede <id>` for issue management
-- `bd stale` / `bd orphans` / `bd lint` for hygiene
-- `bd human <id>` to flag for human decisions
-- `bd formula list` / `bd mol pour <name>` for structured workflows
-
-### Sync
-
-bd stores issue history in Dolt:
-
-- Each write auto-commits to Dolt history
-- Use `bd dolt push`/`bd dolt pull` for remote sync
-- Do not treat `.beads/issues.jsonl` as the sync protocol
-
-**Architecture in one line:** issues live in a local Dolt DB; sync uses `refs/dolt/data` on your git remote; `.beads/issues.jsonl` is a passive export. See https://github.com/gastownhall/beads/blob/main/docs/core-concepts/sync-concepts.md for details and anti-patterns.
-
-### Important Rules
-
-- ✅ Use bd for ALL task tracking
-- ✅ Always use `--json` flag for programmatic use
-- ✅ Link discovered work with `discovered-from` dependencies
-- ✅ Check `bd ready` before asking "what should I work on?"
-- ❌ Do NOT create markdown TODO lists
-- ❌ Do NOT use external issue trackers
-- ❌ Do NOT duplicate tracking systems
-
-For more details, see README.md and https://github.com/gastownhall/beads/blob/main/docs/getting-started/quickstart.md.
-
-## Agent Context Profiles
-
-The managed Beads block is task-tracking guidance, not permission to override repository, user, or orchestrator instructions.
-
-- **Conservative (default)**: Use `bd` for task tracking. Do not run git commits, git pushes, or Dolt remote sync unless explicitly asked. At handoff, report changed files, validation, and suggested next commands.
-- **Minimal**: Keep tool instruction files as pointers to `bd prime`; use the same conservative git policy unless active instructions say otherwise.
-- **Team-maintainer**: Only when the repository explicitly opts in, agents may close beads, run quality gates, commit, and push as part of session close. A current "do not commit" or "do not push" instruction still wins.
-
-## Session Completion
-
-This protocol applies when ending a Beads implementation workflow. It is subordinate to explicit user, repository, and orchestrator instructions.
-
-1. **File issues for remaining work** - Create beads for anything that needs follow-up
-2. **Run quality gates** (if code changed) - Tests, linters, builds
-3. **Update issue status** - Close finished work, update in-progress items
-4. **Handle git/sync by active profile**:
-   ```bash
-   # Conservative/minimal/default: report status and proposed commands; wait for approval.
-   git status
-
-   # Team-maintainer opt-in only, unless current instructions forbid it:
-   git pull --rebase
-   bd dolt push
-   git push
-   git status
-   ```
-5. **Hand off** - Summarize changes, validation, issue status, and any blocked sync/commit/push step
-
-**Critical rules:**
-- Explicit user or orchestrator instructions override this Beads block.
-- Do not commit or push without clear authority from the active profile or the current user request.
-- If a required sync or push is blocked, stop and report the exact command and error.
-
-<!-- END BEADS INTEGRATION -->
+- Each other tier has its own lane (`--config=integration`, `doltserver`,
+  `embedded`, ...); [engdocs/TESTING.md](engdocs/TESTING.md) lists the exact
+  command per lane and is the canonical source for test selection, design,
+  and PR-readiness gates.
+- Where actions run: contributors add `--config=fork-cache` (rbe-west's
+  anonymous read-only cache; nothing is uploaded), maintainers with an rbe-west
+  certificate `--config=remote-exec`, agent hosts whose `~/.bazelrc` names the
+  executor neither. Make yours the default with a `build --config=...` line in
+  the gitignored `.bazelrc.local`, or pass `BAZEL_FLAGS=...` to make.
+- Agents run tests only with `bazel test`, also while iterating on one
+  behavior:
+
+  ```bash
+  bazel test //cmd/bd:bd_test --config=ci --test_filter='^TestName$' --test_output=all
+  ```
+
+  A target also passes when the test never ran (a filter that matches
+  nothing, a skip, a file the configuration does not compile), so count a run
+  only when its log shows `--- PASS: TestName` and no `--- SKIP` for the test
+  or a `TestName/...` subtest: Go prints `--- PASS` for a test whose every
+  subtest skipped. "Check That the Test Ran" in
+  [engdocs/TESTING.md](engdocs/TESTING.md) names the tests `--config=ci` does
+  not run (Dolt-backed, `-short`-gated, integration-tagged, `TestEmbedded*`
+  and embedded-Dolt, files `BUILD.bazel` does not list) and the way into
+  each. An unchanged target returns its cached result, which is the same
+  evidence. Finish with `make test`.
+- Agents do not run `go test` (`./scripts/test.sh`, `make test-go`): CI does
+  not enforce it, it skips nogo, gofmt and the guards, and agent hosts may
+  refuse it. It stays a convenience for humans working offline. The exception
+  is regenerating golden files (`make corpus-regen`, `make githooks-regen`,
+  `BD_UPDATE_GOLDEN=1`), which Bazel cannot do: see "Regenerating Golden
+  Files" in [engdocs/TESTING.md](engdocs/TESTING.md).
+- **Do NOT** use `go build -o bd ./cmd/bd`, `go install ./cmd/bd`, or raw
+  `go run ./cmd/bd ...`: they bypass the canonical build path, leave stale
+  binaries, and raw `go run` misses the `gms_pure_go` tag. Use `make install`,
+  `./bd`, or `go run -tags gms_pure_go ./cmd/bd ...`.
+- All new features need tests.
+- **Never pollute a production database with test issues.** Use `t.TempDir()`
+  in Go tests and a disposable working directory for manual `bd` experiments.
+- `make ci-pr-lint` must pass with zero issues; see
+  [engdocs/LINTING.md](engdocs/LINTING.md).
+- If BUILD files are out of sync and you cannot run `make bazel-sync`, CI
+  syncs them: on same-repo PRs the bazel-autofix workflow pushes the fix to
+  your branch (pull before pushing again); fork PRs get a comment with an
+  apply recipe.
+- If you changed behavior, update the user docs (`docs/`, via the
+  `beads-docs` skill) or README in the same PR.
+
+## Commits and PRs
+
+- Conventional Commits: `type(scope): summary` (`fix`, `feat`, `docs`,
+  `test`, `refactor`, `chore`, `ci`, `perf`).
+- For agent-prepared commits, include the `Agent-Signature:` trailer described
+  in [engdocs/AGENT_SIGNING.md](engdocs/AGENT_SIGNING.md). Use
+  `unknown-model` or `unknown-reasoning` when reliable runtime metadata is
+  unavailable.
+- Maintainers working from the internal ledger may also end the subject with
+  the bead ID, e.g. `(bd-abc)`, so `bd doctor` can detect orphaned issues.
+- Work on a feature branch and open a PR against `main`; direct pushes to
+  `main` are reserved for releases and narrow operational fixes.
+- When the user asks to bump the version, use `./scripts/bump-version.sh`; the
+  full release process is in [RELEASING.md](RELEASING.md).
+
+## Ending a session
+
+Do not push to `main`. Before handing off:
+
+1. Run the quality gates your change needs (`make test`, `make ci-pr-lint`,
+   and the other Bazel lanes [engdocs/TESTING.md](engdocs/TESTING.md)
+   selects). If gates are broken on `main`, report it as a P0 issue.
+2. Record follow-up work as GitHub issues (or ledger beads, for maintainers).
+3. Commit, push, or open a PR only when the person you are working for asked
+   you to. Report changed files, validation run, and anything left open.
+
+## CLI output
+
+**NEVER use emoji-style icons** (🔴🟠🟡🔵⚪) in CLI output. **ALWAYS use small
+Unicode symbols** with semantic colors: status `○ ◐ ● ✓ ❄`; priority as a
+`P0`–`P4` label with color (no status glyph). The full visual design system
+and CLI design principles are in
+[engdocs/UI_PHILOSOPHY.md](engdocs/UI_PHILOSOPHY.md).
+
+## Non-interactive shell commands
+
+Agents cannot answer prompts. Use `cp -f`, `mv -f`, `rm -f`, `rm -rf`,
+`cp -rf` (these may be aliased to `-i`); `scp`/`ssh -o BatchMode=yes`;
+`apt-get -y`; `HOMEBREW_NO_AUTO_UPDATE=1 brew`. **DO NOT use `bd edit`** — it
+opens `$EDITOR`; use `bd update <id> --title/--description/--design/--acceptance/--append-notes`
+(pipe text with special characters via `--description=-`).
+
+## Routing table
+
+| When you are touching… | Read first |
+|---|---|
+| `cmd/bd/` (commands, output, proxied-server routes) | [cmd/bd/AGENTS.md](cmd/bd/AGENTS.md) |
+| `engdocs/` (contributor and internals docs) | [engdocs/AGENTS.md](engdocs/AGENTS.md) |
+| `docs/` (the published user docs) | `.claude/skills/beads-docs/SKILL.md` |
+| Any Go test | [engdocs/TESTING.md](engdocs/TESTING.md) |
+| Lint failures or `.golangci.yml` | [engdocs/LINTING.md](engdocs/LINTING.md) |
+| A new storage operation or issueops role | [engdocs/ADDING_AN_ISSUEOPS_ROLE.md](engdocs/ADDING_AN_ISSUEOPS_ROLE.md) |
+| Schema migrations | [internal/storage/schema/migrations/README.md](internal/storage/schema/migrations/README.md) |
+| Dolt concurrency, server vs embedded mode | [engdocs/design/dolt-concurrency.md](engdocs/design/dolt-concurrency.md) |
+| Errors returned to users | [engdocs/ERROR_HANDLING.md](engdocs/ERROR_HANDLING.md) |
+| The `bd serve` HTTP surface | [engdocs/SERVE_RUNBOOK.md](engdocs/SERVE_RUNBOOK.md) |
+| A new example under `examples/` | `examples/README.md` — give the example its own README and link it there |
+| Releases and version bumps | [RELEASING.md](RELEASING.md) |
+| Scope questions | [engdocs/PROJECT_CHARTER.md](engdocs/PROJECT_CHARTER.md) |
+| Planned work and priorities | [ROADMAP.md](ROADMAP.md) |
+| This fork's review gate and its lane recipe | [engdocs/FORK_LANE.md](engdocs/FORK_LANE.md) |

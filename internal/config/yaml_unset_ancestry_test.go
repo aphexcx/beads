@@ -14,10 +14,15 @@ import (
 // under finding 2e's patch): the matcher allowed an unmatched intermediate
 // parent, so with block YAML holding sync.backup.remote BEFORE sync.remote,
 // `bd config unset sync.remote` commented out the backup's remote, reset its
-// matching state, and left the requested setting live. The result still
-// parsed, so the fence behind 2e accepted it. A key is now unset only when
-// its complete parent path — every open mapping above it, by indentation —
-// equals the requested path's parents.
+// matching state, and left the requested setting live. A key is unset only
+// when its complete parent path — every open mapping above it, by indentation
+// — equals the requested path's parents.
+//
+// Since the v1.4.0 upmerge the matcher is upstream's own (its nested key
+// walk); the fork's patch is dropped and these fixtures stay as the proof
+// that upstream's code gives every result the patch gave. One row differs by
+// design: a key whose value is a block is refused by upstream rather than
+// commented out with its block (see yaml_unset_block_value_test.go).
 
 func TestCommentOutYamlKeyMatchesTheFullParentPath(t *testing.T) {
 	tests := []struct {
@@ -25,6 +30,8 @@ func TestCommentOutYamlKeyMatchesTheFullParentPath(t *testing.T) {
 		content  string
 		key      string
 		expected string
+		// refused: upstream declines the unset and returns an error.
+		refused bool
 	}{
 		{
 			// The gate's fixture: a deeper same-named key under an
@@ -72,18 +79,30 @@ func TestCommentOutYamlKeyMatchesTheFullParentPath(t *testing.T) {
 			expected: "a:\n  c: decoy\n  b:\n    # c: target",
 		},
 		{
-			// A block value under the deeper decoy stays; the requested
-			// key's own block value goes with it (finding 2e's rule).
-			name:     "block values on both",
-			content:  "sync:\n  backup:\n    remote:\n      url: b\n  remote:\n    url: o\nother: 1\n",
-			key:      "sync.remote",
-			expected: "sync:\n  backup:\n    remote:\n      url: b\n  # remote:\n  #   url: o\nother: 1",
+			// The requested key's value is a block: upstream refuses the
+			// unset, and the decoy under the deeper parent is not touched.
+			name:    "block values on both",
+			content: "sync:\n  backup:\n    remote:\n      url: b\n  remote:\n    url: o\nother: 1\n",
+			key:     "sync.remote",
+			refused: true,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := commentOutYamlKey(tt.content, tt.key)
+			got, err := commentOutYamlKey(tt.content, tt.key)
+			if tt.refused {
+				if err == nil {
+					t.Fatalf("commentOutYamlKey(%q) = %q, want a refusal", tt.key, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("commentOutYamlKey(%q): %v", tt.key, err)
+			}
+			// Upstream keeps the file's final newline; the fixtures were
+			// written without it.
+			got = strings.TrimSuffix(got, "\n")
 			if got != tt.expected {
 				t.Errorf("commentOutYamlKey(%q) =\n%s\nwant:\n%s", tt.key, got, tt.expected)
 			}
@@ -107,8 +126,12 @@ func TestUnsetYamlConfigRemovesOnlyTheKeyOnTheRequestedPath(t *testing.T) {
 		t.Fatalf("seed: %v", err)
 	}
 	t.Setenv("BEADS_DIR", dir)
-	if err := UnsetYamlConfig("sync.remote"); err != nil {
+	changed, err := UnsetYamlConfig("sync.remote")
+	if err != nil {
 		t.Fatalf("UnsetYamlConfig: %v", err)
+	}
+	if !changed {
+		t.Fatal("UnsetYamlConfig reported no change; the requested key was present")
 	}
 	body, err := os.ReadFile(path)
 	if err != nil {

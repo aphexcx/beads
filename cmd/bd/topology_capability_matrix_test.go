@@ -22,9 +22,10 @@ package main
 // the whole point of this file: the refusal surface today mixes all three and
 // a reader cannot otherwise tell them apart.
 //
-// The `reason` column is the test's own authority. Production does not yet
-// carry a Reason field on its refusals; when it does, this test should assert
-// that the two agree.
+// The `reason` column is asserted against production: every typed refusal
+// carries a `reason` field (capability_registry.go's ProxyRefusalReason), and a
+// REFUSED_TYPED row fails unless the two agree. A refusal whose reason moves
+// from unimplemented to design (or back) is a policy change and must flip here.
 
 import (
 	"encoding/json"
@@ -91,9 +92,29 @@ type expectation struct {
 	// WRONG_ANSWER and DEGRADED; a later slice deletes it when it flips.
 	knownBad string
 	reason   matrixReason
+	// allowTextFallback lets a REFUSED_TYPED row pass on the substring alone
+	// when the refusal arrives as text instead of JSON carrying `code`.
+	//
+	// No row sets it, and that is a measurement, not an oversight: all five
+	// topologies were run and every REFUSED_TYPED cell — including the nested
+	// `bd dolt *` and `bd backup *` doors — emitted JSON with a stable
+	// `proxy.*` code. The field exists so that if a front door ever does
+	// render its refusal as text, the exception is enumerated on that one row
+	// with a note naming it, rather than reinstated as a blanket fallback that
+	// would let a code silently vanish from every other typed row — which is
+	// the regression a JSON consumer cannot classify and this column exists to
+	// catch.
+	allowTextFallback bool
+	// reasonMissing records, on a REFUSED_TYPED row, that production emits
+	// the typed code but no `reason` field — a refusal built outside the
+	// capability registry. It is a tracked defect, so the row must also carry
+	// a knownBad naming it, and the cell is marked ! in the report. The row
+	// fails the moment production starts sending a reason, which is the
+	// prompt to delete this flag and let the reason assertion pin it.
+	reasonMissing bool
 }
 
-// probe is one command exercised across every topology that can safely run it.
+// probe is one command exercised across every topology.
 //
 // Adding a command to the matrix is a single row here. `direct` applies to
 // every direct-class topology and `proxied` to every proxied-class one, which
@@ -101,18 +122,20 @@ type expectation struct {
 // two-class default is not enough. When a later slice makes managed-local
 // honor something external topologies still refuse, that lands as one
 // override entry, not new plumbing.
+//
+// notProbedOn withholds a command from named topologies, mapping each to the
+// reason. It is for a command that is unsafe to RUN there, which is a
+// different statement from an expectation and must not be written as one:
+// deliberatelyNotProbed already says this at whole-command granularity, and
+// this is the same idea one cell down. The reason is printed in the report, so
+// the gap stays visible instead of reading as coverage.
 type probe struct {
-	name     string
-	args     []string
-	direct   expectation
-	proxied  expectation
-	override map[string]expectation
-	// skipOn excuses named topologies from this row, with the reason. The only
-	// admissible reason is that RUNNING the command there would leave process
-	// state this matrix cannot tear down; an inconvenient answer is never one.
-	// Excused cells print as "(not probed)" and the reason prints under the
-	// table, so absence is not mistaken for coverage.
-	skipOn map[string]string
+	name        string
+	args        []string
+	direct      expectation
+	proxied     expectation
+	override    map[string]expectation
+	notProbedOn map[string]string
 }
 
 func (p probe) want(topology string, class topologyClass) expectation {
@@ -156,48 +179,7 @@ var capabilityProbes = []probe{
 		proxied: expectation{outcome: outcomeHonored, reason: reasonNA},
 	},
 
-	// --- dolt server lifecycle ---------------------------------------------
-	{
-		// The same command, three refusal surfaces. A proxied workspace's dolt
-		// backend belongs to the proxy, which spawns it on demand and reaps it
-		// when idle, so bd refuses with a code a JSON consumer can branch on.
-		// Embedded refuses too — there is no server to start — but with a bare
-		// string and no code. Direct-local is the one topology where bd owns
-		// the server and the command is its own honored idempotent no-op.
-		name: "dolt start",
-		args: []string{"dolt", "start"},
-		direct: expectation{
-			// The fixture's `bd init --server` already started it, so this is
-			// the adopt path: doltserver.Start finds the recorded server live
-			// and returns it rather than launching a second one.
-			outcome: outcomeHonored, substr: "Dolt server started", reason: reasonNA,
-		},
-		proxied: expectation{
-			outcome: outcomeRefusedTyped, code: "proxy.dolt_start.conflict",
-			substr: "dolt start is not supported in proxied-server mode",
-			reason: reasonDesign,
-		},
-		override: map[string]expectation{
-			topoEmbedded: {
-				outcome: outcomeRefusedUntyped,
-				substr:  "'bd dolt start' is not supported in embedded mode",
-				reason:  reasonDesign,
-			},
-		},
-		skipOn: map[string]string{
-			// The configured host is 127.0.0.1, so the remote-host ownership
-			// guard does not fire and doltserver.Start goes on to put a
-			// bd-owned sql-server over this workspace's own .beads/dolt — for
-			// a workspace whose server bd does not own. That is worth
-			// recording, but not by running it: the external-server fixture
-			// tears down only its proxy, so whatever the start leaves behind
-			// outlives the test, and this matrix must not leak a dolt server
-			// onto a shared host. Probe it when the fixture can stop one.
-			topoDirectExternal: "`bd dolt start` would launch a bd-owned sql-server over the workspace's .beads/dolt " +
-				"(host is 127.0.0.1, so the remote-host guard does not fire) and the external-server fixture has no " +
-				"`bd dolt stop` teardown for it, so the process would outlive the test",
-		},
-	},
+	// --- the two verified wrong answers ------------------------------------
 	{
 		// Every topology reports the process it actually depends on. Proxied
 		// used to be the outlier: status read the CLASSIC pidfile, which
@@ -226,8 +208,6 @@ var capabilityProbes = []probe{
 			},
 		},
 	},
-
-	// --- the verified wrong answer -----------------------------------------
 	{
 		// collectDatabaseEntries calls ensureDirectMode, which fails under
 		// proxied, and the error is swallowed with `return nil`. Every
@@ -241,6 +221,54 @@ var capabilityProbes = []probe{
 			outcome: outcomeWrongAnswer, substr: `"source": "default"`, absent: `"source": "database"`,
 			knownBad: "config_show.go collectDatabaseEntries swallows the proxied error and omits every DB-stored setting (design 1.5 / slice S6)",
 			reason:   reasonNA,
+		},
+	},
+
+	// --- dolt start: probed only where it cannot start anything -------------
+	{
+		// The same command, three refusal surfaces. A proxied workspace's dolt
+		// backend belongs to the proxy, which spawns it on demand and reaps it
+		// when idle, so bd refuses with a code a JSON consumer can branch on.
+		// Embedded refuses too — there is no server to start — but with a bare
+		// string and no code. Direct-local is the one topology where bd owns
+		// the server and the command is its own honored idempotent no-op.
+		name: "dolt start",
+		args: []string{"dolt", "start"},
+		direct: expectation{
+			// The fixture's `bd init --server` already started it, so this is
+			// the adopt path: doltserver.Start finds the recorded server live
+			// and returns it rather than launching a second one.
+			outcome: outcomeHonored, substr: "Dolt server started", reason: reasonNA,
+		},
+		proxied: expectation{
+			outcome: outcomeRefusedTyped, code: "proxy.dolt_start.conflict",
+			substr: "dolt start is not supported in proxied-server mode",
+			reason: reasonDesign,
+			// dolt_proxied_lifecycle.go builds this refusal by hand rather
+			// than through the capability registry, so its JSON has the code
+			// but no `reason` — a consumer cannot tell design from gap here.
+			reasonMissing: true,
+			knownBad:      "proxied `dolt start` refusal (proxy.dolt_start.conflict) omits the `reason` field every registry refusal carries",
+		},
+		override: map[string]expectation{
+			topoEmbedded: {
+				outcome: outcomeRefusedUntyped,
+				substr:  "'bd dolt start' is not supported in embedded mode",
+				reason:  reasonDesign,
+			},
+		},
+		notProbedOn: map[string]string{
+			// The configured host is 127.0.0.1, so the remote-host ownership
+			// guard does not fire and doltserver.Start goes on to put a
+			// bd-owned sql-server over this workspace's own .beads/dolt — for
+			// a workspace whose server bd does not own. That is worth
+			// recording, but not by running it: the external-server fixture
+			// tears down only its proxy, so whatever the start leaves behind
+			// outlives the test, and this matrix must not leak a dolt server
+			// onto a shared host. Probe it when the fixture can stop one.
+			topoDirectExternal: "`bd dolt start` would launch a bd-owned sql-server over the workspace's .beads/dolt " +
+				"(host is 127.0.0.1, so the remote-host guard does not fire) and the external-server fixture has no " +
+				"`bd dolt stop` teardown for it, so the process would outlive the test",
 		},
 	},
 
@@ -268,22 +296,28 @@ var capabilityProbes = []probe{
 	},
 
 	// --- backup family (consumer priority #1, slice S3) ---------------------
+	//
+	// The first topology-differentiated rule: routed over the proxied
+	// provider where bd owns the Dolt server (managed-local), refused BY
+	// DESIGN against a server bd does not own, because the backup remote is
+	// registered on the server and is global to every client of it
+	// (capability_registry.go backupRefusal). Managed-local therefore behaves
+	// exactly like the direct topologies, and that is what its override pins.
 	{
 		name: "backup status",
 		args: []string{"backup", "status"},
 		direct: expectation{
 			outcome: outcomeHonored, substr: `"configured"`, reason: reasonNA,
 		},
-		// Refused by design where bd does not own the server (#6584): the
-		// backup remote is registered on the server, global to every client.
 		proxied: expectation{
 			outcome: outcomeRefusedTyped, code: "proxy.backup.unsupported",
-			substr: "backup status is not supported in proxied-server mode",
+			substr: "backup status is not supported in proxied-server mode against a Dolt server bd does not own",
 			reason: reasonDesign,
 		},
-		// Honored on managed-local, where bd spawned the Dolt child (#6584).
 		override: map[string]expectation{
-			topoProxiedLocal: {outcome: outcomeHonored, substr: `"configured"`, reason: reasonNA},
+			topoProxiedLocal: {
+				outcome: outcomeHonored, substr: `"configured"`, reason: reasonNA,
+			},
 		},
 	},
 	{
@@ -294,26 +328,27 @@ var capabilityProbes = []probe{
 		},
 		proxied: expectation{
 			outcome: outcomeRefusedTyped, code: "proxy.backup.unsupported",
-			substr: "backup sync is not supported in proxied-server mode",
+			substr: "backup sync is not supported in proxied-server mode against a Dolt server bd does not own",
 			reason: reasonDesign,
 		},
-		// Honored on managed-local (#6584): it reaches the command, which
-		// fails on its own merits with no destination configured — the same
-		// answer every direct topology gives.
 		override: map[string]expectation{
-			topoProxiedLocal: {outcome: outcomeError, substr: "no backup destination configured", reason: reasonNA},
+			topoProxiedLocal: {
+				outcome: outcomeError, substr: "no backup destination configured", reason: reasonNA,
+			},
 		},
 	},
 
 	// --- version-control verbs (slice S4) -----------------------------------
 	{
+		// Routed over the proxied provider by runDoltCommitProxiedServer
+		// (GH#4995), so it is honored on every topology. The workspace has no
+		// uncommitted changes, so the honored answer is "Nothing to commit."
+		// everywhere; the row pins that the topology no longer stands in the way.
 		name: "dolt commit",
 		args: []string{"dolt", "commit", "-m", "matrix probe"},
 		direct: expectation{
 			outcome: outcomeHonored, reason: reasonNA,
 		},
-		// Routed on every proxied topology by runDoltCommitProxiedServer
-		// (#6499): it is the flush point dolt.auto-commit=batch/off defers to.
 		proxied: expectation{
 			outcome: outcomeHonored, reason: reasonNA,
 		},
@@ -458,7 +493,9 @@ var capabilityProbes = []probe{
 		name: "migrate schema",
 		args: []string{"migrate", "schema"},
 		direct: expectation{
-			outcome: outcomeHonored, substr: "Schema", reason: reasonNA,
+			// Under --json the direct path reports its schema state as a
+			// payload; a freshly initialized workspace is already current.
+			outcome: outcomeHonored, substr: `"status": "current"`, reason: reasonNA,
 		},
 		proxied: expectation{
 			outcome: outcomeDegraded, substr: "reconciled during provider open",
@@ -468,15 +505,18 @@ var capabilityProbes = []probe{
 	},
 }
 
-// deliberatelyNotProbed records commands this matrix will not run at all, and
-// why. Leaving them undocumented would let a reader mistake absence for
-// coverage. A command excused from only SOME topologies belongs in that
-// probe's skipOn instead.
+// deliberatelyNotProbed records commands this matrix will not run, and why.
+// Leaving them undocumented would let a reader mistake absence for coverage.
 var deliberatelyNotProbed = map[string]string{
+	// `dolt start` is no longer here: it is a probe row with per-topology
+	// notProbedOn reasons, which is strictly more informative than withholding
+	// the whole command. Embedded and proxied modes are probed; the direct server modes carry
+	// their measured reasons for withholding the unsafe start probe.
 	"restore": "`bd restore` restores an ISSUE, not a backup; the backup verb is `bd backup restore`, which is already " +
 		"covered by the backup rows. Probing it adds a row that says nothing about the backup family.",
 	"backup restore": "would need a real backup destination to distinguish a topology refusal from a missing-backup error. " +
-		"Covered indirectly by `backup status` / `backup sync`, and directly by TestManagedLocalProxiedBackupRoundTrip since slice S3 (#6584).",
+		"Covered indirectly by `backup status` / `backup sync`, which pin the family's per-topology policy " +
+		"(routed on managed-local by S3, refused by design off-host).",
 }
 
 // ---------------------------------------------------------------------------
@@ -629,13 +669,14 @@ func proxiedExternalTCPTopology() topologySpec {
 
 // TestProxiedServerTopologyCapabilityMatrix is the primary entry point.
 //
-// Named TestProxiedServer* so .github/scripts/proxied-test-shard.sh discovers
-// it, which puts it in pr-risk.yml's `test-proxied-cmd` lane — a lane that
-// runs on pull_request, not only on push-to-main.
+// Named TestProxiedServer* so scripts/ci/gen_proxied_shard_manifest.py
+// discovers it and .github/scripts/proxied-cmd-test-shards.txt assigns it a
+// shard of //cmd/bd:bd_proxied_test — bazel.yml's proxied-server tier, which
+// runs on every pull_request and merge group, not only on push-to-main.
 //
 // It covers four of the five topologies. managed-local is gated on
 // BEADS_TEST_PROXIED_LOCAL, which that lane does not set; it is covered by
-// TestManagedLocalProxiedCapabilityMatrix in the proxied-local smoke lane
+// TestManagedLocalProxiedCapabilityMatrix in //cmd/bd:bd_managed_local_test
 // instead. Both entry points share this table.
 func TestProxiedServerTopologyCapabilityMatrix(t *testing.T) {
 	runCapabilityMatrix(t, []topologySpec{
@@ -672,8 +713,17 @@ func runCapabilityMatrix(t *testing.T, topologies []topologySpec) {
 			// silently skipped topology is the main way this matrix could
 			// look green while proving nothing.
 			defer func() {
-				if t.Skipped() && skipped[spec.name] == "" {
+				if skipped[spec.name] != "" {
+					return
+				}
+				switch {
+				case t.Skipped():
 					skipped[spec.name] = "gated off in this environment"
+				case t.Failed() && !exercised[spec.name]:
+					// `make` died on t.Fatalf. Without this the report prints
+					// "[NOT EXERCISED] <name> — " with a blank reason, which
+					// reads like a gating decision rather than a build failure.
+					skipped[spec.name] = "failed to build (see subtest output)"
 				}
 			}()
 
@@ -719,7 +769,7 @@ func runCapabilityMatrix(t *testing.T, topologies []topologySpec) {
 // table order within each group.
 func partitionProbes(all []probe, topology string, class topologyClass) (refusals, others []probe) {
 	for _, p := range all {
-		if _, excused := p.skipOn[topology]; excused {
+		if _, withheld := p.notProbedOn[topology]; withheld {
 			continue
 		}
 		switch p.want(topology, class).outcome {
@@ -732,12 +782,111 @@ func partitionProbes(all []probe, topology string, class topologyClass) (refusal
 	return refusals, others
 }
 
+// refusalPayload is the typed refusal envelope a front door emits under --json.
+type refusalPayload struct {
+	Code    string `json:"code"`
+	Error   string `json:"error"`
+	Mutates bool   `json:"mutates"`
+	Reason  string `json:"reason"`
+}
+
+// findRefusalJSON looks for a typed refusal payload across the streams in the
+// order given. It returns the first object carrying a non-empty "code", else
+// the first decodable object, plus whether any object was found at all.
+//
+// Both streams are searched because the repo encodes coded errors through two
+// helpers: HandleProxyCapabilityError writes to stdout (errors.go:99-102) while
+// jsonStderrError writes to stderr (errors.go:109-112). A stdout-only scan
+// reports "no typed code" for a door that used the latter -- naming the wrong
+// defect, and inviting an allowTextFallback opt-in that would reinstate the
+// blanket leniency this table deliberately dropped. The REFUSED_UNTYPED arm
+// scans `combined` on the same premise; the two arms must agree on which
+// streams can carry a code.
+//
+// Decoding starts at each '{' instead of unmarshalling the whole buffer so a
+// line printed before or after the payload cannot hide it.
+func findRefusalJSON(streams ...string) (payload refusalPayload, coded bool, found bool) {
+	for _, s := range streams {
+		for i := strings.IndexByte(s, '{'); i >= 0; {
+			var got refusalPayload
+			if err := json.NewDecoder(strings.NewReader(s[i:])).Decode(&got); err == nil {
+				if got.Code != "" {
+					return got, true, true
+				}
+				if !found {
+					payload, found = got, true
+				}
+			}
+			next := strings.IndexByte(s[i+1:], '{')
+			if next < 0 {
+				break
+			}
+			i += 1 + next
+		}
+	}
+	return payload, false, found
+}
+
+// TestFindRefusalJSON pins the stream-agnostic search the REFUSED_TYPED arm
+// relies on. The stderr cases are the ones no topology exercises today: every
+// current typed cell encodes to stdout, so without this test the stderr half of
+// the premise would be asserted only by a comment.
+func TestFindRefusalJSON(t *testing.T) {
+	const coded = `{"code":"E_PROXY_UNSUPPORTED","error":"nope","mutates":false}`
+
+	for _, tc := range []struct {
+		name      string
+		stdout    string
+		stderr    string
+		wantCode  string
+		wantCoded bool
+		wantFound bool
+	}{
+		{name: "coded on stdout", stdout: coded, wantCode: "E_PROXY_UNSUPPORTED", wantCoded: true, wantFound: true},
+		{name: "coded on stderr", stderr: coded, wantCode: "E_PROXY_UNSUPPORTED", wantCoded: true, wantFound: true},
+		{
+			name:      "coded on stderr while stdout carries an uncoded object",
+			stdout:    `{"error":"nope"}`,
+			stderr:    coded,
+			wantCode:  "E_PROXY_UNSUPPORTED",
+			wantCoded: true,
+			wantFound: true,
+		},
+		{
+			name:      "framed by plain text",
+			stderr:    "Warning: stale lock\n" + coded + "\ntrailing noise\n",
+			wantCode:  "E_PROXY_UNSUPPORTED",
+			wantCoded: true,
+			wantFound: true,
+		},
+		{name: "JSON but no code", stdout: `{"error":"nope"}`, wantFound: true},
+		{name: "no JSON at all", stderr: "Error: nope\n"},
+		{name: "a brace that is not JSON", stderr: "Error: bad thing {oops}\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, gotCoded, gotFound := findRefusalJSON(tc.stdout, tc.stderr)
+			if gotCoded != tc.wantCoded || gotFound != tc.wantFound {
+				t.Fatalf("findRefusalJSON() coded=%v found=%v, want coded=%v found=%v",
+					gotCoded, gotFound, tc.wantCoded, tc.wantFound)
+			}
+			if got.Code != tc.wantCode {
+				t.Errorf("code = %q, want %q", got.Code, tc.wantCode)
+			}
+		})
+	}
+}
+
 // assertCell runs one probe and asserts the observed outcome class.
 func assertCell(t *testing.T, w topologyWorkspace, bd string, p probe, want expectation) cellResult {
 	t.Helper()
 
-	// --json before the subcommand, plus BEADS_JSON=1: a few nested front
-	// doors do not inherit persistent flags placed after their args.
+	// --json goes BEFORE the subcommand: a few nested front doors do not
+	// inherit a persistent flag placed after their args. That alone is enough
+	// for every row here — measured across all five topologies — so this
+	// deliberately does NOT also set BEADS_JSON=1 the way the sibling
+	// lifecycle suites do (bdProxiedRunBuffersWithEnv). Reaching the doors
+	// through the flag is what keeps a door that stops honoring it visible as
+	// a red row instead of papered over by the env var.
 	args := append([]string{"--json"}, p.args...)
 	stdout, stderr, code := w.run(t, bd, args...)
 	combined := stdout + stderr
@@ -753,34 +902,56 @@ func assertCell(t *testing.T, w topologyWorkspace, bd string, p probe, want expe
 		if code == 0 {
 			fail("expected a typed refusal, but the command succeeded")
 		}
-		var got struct {
-			Code    string `json:"code"`
-			Error   string `json:"error"`
-			Mutates bool   `json:"mutates"`
-		}
-		if err := json.Unmarshal([]byte(strings.TrimSpace(stdout)), &got); err == nil && got.Code != "" {
+		got, coded, found := findRefusalJSON(stdout, stderr)
+		switch {
+		case coded:
 			if got.Code != want.code {
 				fail("refusal code = %q, want %q", got.Code, want.code)
 			}
 			if got.Mutates {
 				fail("refusal reported mutates=true; refusals must never mutate")
 			}
+			switch {
+			case want.reasonMissing:
+				if want.knownBad == "" {
+					t.Fatalf("[%s] probe %q sets reasonMissing but carries no knownBad; every bug this matrix records must name itself",
+						w.name, p.name)
+				}
+				if got.Reason != "" {
+					fail("refusal now carries reason %q; delete reasonMissing/knownBad so the reason is asserted", got.Reason)
+				}
+			case got.Reason != string(want.reason):
+				fail("refusal reason = %q, want %q; production and this table must agree on why it refuses",
+					got.Reason, want.reason)
+			}
 			if want.substr != "" && !strings.Contains(got.Error, want.substr) {
 				fail("refusal message %q does not contain %q", got.Error, want.substr)
 			}
-		} else {
-			// Documented fallback: nested commands render the typed refusal
-			// through the text path before config-backed JSON is applied.
+		case want.allowTextFallback:
+			// Enumerated exception: this front door renders the typed refusal
+			// through the text path before config-backed JSON is applied. The
+			// row opted in, so the substring is all there is to check.
 			if want.substr != "" && !strings.Contains(combined, want.substr) {
 				fail("no typed refusal JSON and output lacks %q", want.substr)
 			}
+		case found:
+			fail("refusal JSON carried no %q field (want %q); a REFUSED_TYPED row "+
+				"without allowTextFallback must emit a code a consumer can branch on",
+				"code", want.code)
+		default:
+			fail("no refusal JSON on either stream (want code %q); a REFUSED_TYPED row "+
+				"without allowTextFallback must emit JSON a consumer can branch on", want.code)
 		}
 
 	case outcomeRefusedUntyped:
 		if code == 0 {
 			fail("expected an untyped refusal, but the command succeeded")
 		}
-		if strings.Contains(stdout, `"code"`) {
+		// Both streams: the repo's error-JSON contract (docs/JSON_SCHEMA.md,
+		// quoted at doctor.go:452) puts the coded payload on stderr, so a
+		// stdout-only scan would let a row that GAINED a typed code keep
+		// passing as untyped and skip the same-diff flip this file demands.
+		if strings.Contains(combined, `"code"`) {
 			fail("refusal carried a typed code; this row should be REFUSED_TYPED")
 		}
 		if want.substr != "" && !strings.Contains(combined, want.substr) {
@@ -934,11 +1105,14 @@ func reportMatrix(t *testing.T, topologies []topologySpec, results []cellResult,
 		for _, n := range names {
 			cell, ok := byProbe[p.name][n]
 			if !ok {
-				missing := "(not exercised)"
-				if _, excused := p.skipOn[n]; excused {
-					missing = "(not probed)"
+				// "not probed" and "not exercised" are different claims: the
+				// first is a decision recorded in the table, the second is a
+				// topology this run could not build.
+				label := "(not exercised)"
+				if _, withheld := p.notProbedOn[n]; withheld {
+					label = "(not probed)"
 				}
-				fmt.Fprintf(&b, " | %-*s", cellWidth, missing)
+				fmt.Fprintf(&b, " | %-*s", cellWidth, label)
 				continue
 			}
 			label := string(cell.outcome)
@@ -991,17 +1165,24 @@ func reportMatrix(t *testing.T, topologies []topologySpec, results []cellResult,
 	}
 	b.WriteString("\ndeliberately not probed:\n")
 	var notProbed []string
-	for k, why := range deliberatelyNotProbed {
-		notProbed = append(notProbed, fmt.Sprintf("  %s — %s", k, why))
-	}
-	for _, p := range capabilityProbes {
-		for topo, why := range p.skipOn {
-			notProbed = append(notProbed, fmt.Sprintf("  %s on %s — %s", p.name, topo, why))
-		}
+	for k := range deliberatelyNotProbed {
+		notProbed = append(notProbed, k)
 	}
 	sort.Strings(notProbed)
-	for _, line := range notProbed {
-		b.WriteString(line + "\n")
+	for _, k := range notProbed {
+		fmt.Fprintf(&b, "  %s — %s\n", k, deliberatelyNotProbed[k])
+	}
+	// The per-cell half of the same statement, so a "(not probed)" cell in the
+	// table above always has its reason printed underneath it.
+	for _, p := range capabilityProbes {
+		var withheld []string
+		for topology := range p.notProbedOn {
+			withheld = append(withheld, topology)
+		}
+		sort.Strings(withheld)
+		for _, topology := range withheld {
+			fmt.Fprintf(&b, "  %s on %s — %s\n", p.name, topology, p.notProbedOn[topology])
+		}
 	}
 
 	t.Log(b.String())

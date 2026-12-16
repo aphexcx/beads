@@ -25,8 +25,9 @@ import (
 // migrations under the same numbers: main 0051-0053 (drop_aux_id_defaults,
 // add_date_indexes, repair_rig_wisps) and ignored 0010
 // (drop_wisp_id_defaults). The fork files were renumbered byte-identically to
-// main 0070-0073 and ignored 0020-0021 (renumbered again to 0025-0026 by the
-// 2026-08 upmerge — see below).
+// main 0070-0073 and ignored 0020-0021 (renumbered again to ignored 0025-0026
+// by the 2026-08 upmerge, and a third time, to main 0075-0078 and ignored
+// 0032-0033, by the v1.4.0 upmerge — see both blocks below).
 //
 // Databases migrated by a pre-merge fork binary record MAX(version)=54 (main)
 // and MAX(version)=11 (ignored) with fork semantics. Because the cursors are
@@ -55,20 +56,21 @@ const (
 // the renumbered migration file carrying the byte-identical content that row
 // was recorded against.
 var forkRenumberedMainFiles = map[int]string{
-	51: "0070_create_linear_label_snapshots.up.sql",
-	52: "0071_linear_snapshots_dolt_ignore.up.sql",
-	53: "0072_add_comment_external_ref.up.sql",
-	54: "0073_create_attachments.up.sql",
+	51: "0075_create_linear_label_snapshots.up.sql",
+	52: "0076_linear_snapshots_dolt_ignore.up.sql",
+	53: "0077_add_comment_external_ref.up.sql",
+	54: "0078_create_attachments.up.sql",
 }
 
 // forkRenumberedIgnoredFiles is the ignored-chain equivalent of
 // forkRenumberedMainFiles. The 2026-08 upmerge renumbered the fork ignored
-// files a second time (0020-0021 → 0025-0026, see the upmerge reconciliation
-// below); the content stays byte-identical, so the pre-merge rows 10-11 are
-// still verified against the same bytes under the new names.
+// files a second time (0020-0021 → 0025-0026) and the v1.4.0 upmerge a third
+// (→ 0032-0033, see both reconciliations below); the content stays
+// byte-identical, so the pre-merge rows 10-11 are still verified against the
+// same bytes under the new names.
 var forkRenumberedIgnoredFiles = map[int]string{
-	10: "0025_create_linear_issue_snapshots.up.sql",
-	11: "0026_create_linear_project_snapshots.up.sql",
+	10: "0032_create_linear_issue_snapshots.up.sql",
+	11: "0033_create_linear_project_snapshots.up.sql",
 }
 
 // ---- 2026-08 upstream-main upmerge reconciliation ----
@@ -99,54 +101,120 @@ var forkRenumberedIgnoredFiles = map[int]string{
 // to the renumbered migration file carrying the byte-identical content that
 // row was recorded against.
 var upmergeRenumberedIgnoredFiles = map[int]string{
-	20: "0025_create_linear_issue_snapshots.up.sql",
-	21: "0026_create_linear_project_snapshots.up.sql",
-	22: "0027_add_wisp_comment_external_ref.up.sql",
+	20: "0032_create_linear_issue_snapshots.up.sql",
+	21: "0033_create_linear_project_snapshots.up.sql",
+	22: "0034_add_wisp_comment_external_ref.up.sql",
 }
 
-// upmergeMainFiles maps the fork main-chain rows 70-73 to their (unchanged)
-// files, for hash verification before the rows are deleted and re-recorded.
+// upmergeMainFiles maps the fork main-chain rows 70-73 to the files that
+// carry their content (0075-0078 since the v1.4.0 upmerge; the bytes are
+// unchanged), for hash verification before the rows are deleted and
+// re-recorded. Both the 2026-08 and the v1.4.0 main reconciliations verify
+// against it: the two shapes record the same fork content under the same
+// four numbers and differ only in which upstream rows stand beside them.
 var upmergeMainFiles = map[int]string{
-	70: "0070_create_linear_label_snapshots.up.sql",
-	71: "0071_linear_snapshots_dolt_ignore.up.sql",
-	72: "0072_add_comment_external_ref.up.sql",
-	73: "0073_create_attachments.up.sql",
+	70: "0075_create_linear_label_snapshots.up.sql",
+	71: "0076_linear_snapshots_dolt_ignore.up.sql",
+	72: "0077_add_comment_external_ref.up.sql",
+	73: "0078_create_attachments.up.sql",
 }
+
+// ---- upstream v1.4.0 upmerge reconciliation ----
+//
+// Upstream v1.4.0 owns main 0067-0074 (versioned beads schema, attribution
+// status, the issue_versions datetime widening, participation generation,
+// the removed restriction, epoch-minted addresses, arrival_seq, id
+// tombstones) and ignored 0025-0031 (events journal actor, the dep-rekey
+// marker, three wisps columns, wisp id tombstones, the pre-flip events
+// restore). This lineage's databases recorded the fork's migrations at main
+// 0070-0073 and ignored 0025-0027, with upstream v1.3.1's ignored 0025/0026
+// renumbered behind them as 0028/0029. So main 70-73 and ignored 25-29 name
+// different migrations in the two lineages, and a MAX-based cursor at main 73
+// / ignored 29 would skip upstream's main 0067-0073 and ignored 0027-0029
+// while claiming a version above databases that have them.
+//
+// The v1.4.0 upmerge gives every number back to upstream: the fork's files
+// move, byte for byte, to main 0075-0078 and ignored 0032-0034, and
+// upstream's ignored 0025/0026 return to their own numbers (the 0028/0029
+// copies are gone; the bytes are the same). Same cure as the two chains
+// above: verify what the fork rows recorded, then delete them.
+//
+//   - Main: row 73 with row 56 present (the 2026-08 upmerge has run) and row
+//     67 absent. Upstream's series records 0067 before it can record 0073,
+//     and a pass cut short records prefixes only, so 73 without 67 is this
+//     lineage's create_attachments. Rows 70-73 are deleted, the cursor drops
+//     to 66, and the same pass applies upstream 0067-0074 for real and
+//     re-runs the fork's guarded files at 0075-0078.
+//   - Ignored: row 27 while wisps.current_revision is absent. Upstream's
+//     ignored 0027 adds that column, so a recorded row 27 without it is the
+//     fork's add_wisp_comment_external_ref. Rows 25..MAX (27 on a store an
+//     older fork build left, 29 on one the v1.3.1 build opened) are deleted
+//     and the pass runs 0025-0034; every file in that range guards its own
+//     DDL, as upstream's own floor replay already requires of them.
+//
+// The ignored chain is clone-local and is fingerprinted on its own: a clone
+// that PULLS a main chain another clone already migrated arrives with main
+// rows 1-78 (no main fingerprint) and its own ignored cursor still in the
+// fork's numbering, and must still run upstream's ignored 0027-0031.
+
+// v14UpmergeIgnoredFiles maps the fork-numbered ignored cursor rows 25-29 to
+// the files that carry the content each row was recorded against: the fork's
+// three (now 0032-0034) and upstream v1.3.1's two (back at 0025/0026).
+var v14UpmergeIgnoredFiles = map[int]string{
+	25: "0032_create_linear_issue_snapshots.up.sql",
+	26: "0033_create_linear_project_snapshots.up.sql",
+	27: "0034_add_wisp_comment_external_ref.up.sql",
+	28: "0025_add_events_journal_actor.up.sql",
+	29: "0026_dep_rekey_dedup_marker.up.sql",
+}
+
+// v14UpmergeScheme names the v1.4.0 renumbering in a ForkLineageReport.
+const v14UpmergeScheme = "v1.4.0 upmerge"
+
+// v14ForkIgnoredMin and v14ForkIgnoredMax bound the recorded MAX(version) of
+// a fork-numbered ignored cursor: 27 is the fork's last own file, 29 the
+// renumbered copy of upstream v1.3.1's last.
+const (
+	v14ForkIgnoredMin = 27
+	v14ForkIgnoredMax = 29
+)
 
 // migrationPriorContentHashes lists, per migration file, the sha256 of every
 // EARLIER byte content this lineage shipped under the same version. Shipped
 // migrations are frozen (scripts/check-migration-hygiene.sh check C) because a
 // cursor row records the content hash it applied; the one sanctioned reason
 // to edit a shipped file in place is a statement that fails before any later
-// migration could fix it forward — 0072's wisp ALTERs on a clone that has no
-// wisp_comments yet (gf-4c9 row 1). A cursor row recorded against a prior
+// migration could fix it forward — add_comment_external_ref's wisp ALTERs on a
+// clone that has no wisp_comments yet (gf-4c9 row 1). A cursor row recorded against a prior
 // content is still this binary's own lineage: verifyForkCursorHashes accepts
 // it, and migrations/frozen-edit-allowlist.txt names the same (file, hash)
 // pair for the hygiene check. TestFrozenEditAllowlistMatchesPriorContentHashes
 // keeps the two in step.
 var migrationPriorContentHashes = map[string][]string{
-	// Upstream v1.3.1's bytes: this lineage's file differs by one comment
-	// line naming the renumbered ignored-series twin (ignored/0028 here,
-	// ignored/0025 upstream; the fork's edit of 2026-08-30). Every
-	// upstream-origin store, and every store that ran 0066 before that edit,
-	// recorded this hash as row 66; the registry covered 0072 only, so such a
-	// store read as a schema fork against ours (gf-jr0, finding 2a). The
-	// audit of every migration file against upstream v1.3.1 found 0066 the
-	// only comment-only edit (the other differences are the fork's own added
-	// files and the byte-identical ignored renames 0025->0028, 0026->0029).
-	"0066_add_events_journal_actor.up.sql": {"a524d42ba0eced9350edbf6402dc2952957ff8f75a896bc8339c4cbc8596c793"},
+	// The file is upstream's again, byte for byte (the v1.4.0 upmerge). From
+	// 2026-08-30 until then this lineage shipped it with one comment line
+	// changed, naming the ignored-series twin by the number the fork then
+	// gave it (ignored/0028; it is back at upstream's ignored/0025). Every
+	// store that ran 0066 under a fork build of that period recorded the
+	// edited bytes' hash as row 66, and it stays this lineage's (gf-jr0
+	// finding 2a registered the pair the other way round, when the edited
+	// bytes were the current ones). 0066 is the only upstream file this
+	// lineage ever edited; with it restored, no upstream migration file
+	// differs here.
+	"0066_add_events_journal_actor.up.sql": {"4fcb31077205ecb9c6e6fa2890aa2b4cf9dabf96cd0498ecac1c7a6d97a651c7"},
 	// Every text this file has had, oldest first (gf-pu2 finding 2d: the
 	// registry holds the whole lineage, so a store that applied any of them
-	// opens without a skew refusal and runs no migration):
+	// opens without a skew refusal and runs no migration). The file was
+	// numbered 0072 until the v1.4.0 upmerge moved it to 0077:
 	//  - cc12cfba…: the fork's duplicate-numbered 0024, the first shipping
 	//    of these statements;
 	//  - ef072196…: the fork's 0053 and the renumbered 0072 before gf-4c9
 	//    (COLUMNS-only probes on the three wisp statements), recorded as
 	//    row 72 by every store that migrated through the fork lineage
-	//    before 2026-10-12 — all four citadel stores;
+	//    before 2026-10-12;
 	//  - 0425363f…: the gf-4c9 row-1 bytes (the wisp statements guarded on
-	//    the table's existence), before this round's updated_at backfill.
-	"0072_add_comment_external_ref.up.sql": {
+	//    the table's existence), before the updated_at backfill.
+	"0077_add_comment_external_ref.up.sql": {
 		"cc12cfba4fcd5e51d6059dafe58056ecc155f188f576258189e95515645e8c8b",
 		"ef072196333301e0fa50a0d6eac9f23f529da8e04b5586d96c753a37da0d78c2",
 		"0425363f7ff7adbae17329fa32d9ac533eeecb986a3aa1284d26dcf021161066",
@@ -168,118 +236,125 @@ func migrationContentHashMatches(file, current, recorded string) bool {
 	return false
 }
 
-// ---- upstream v1.3.1 ignored-base reconciliation (gf-4c9 row 3) ----
+// ---- upstream v1.4.0 upmerge planners ----
 //
-// Upstream v1.3.1 records ignored versions 25 (add_events_journal_actor) and
-// 26 (dep_rekey_dedup_marker) — byte-identical to the files this lineage
-// ships as 0028/0029 — while this lineage records 25/26 as the fork's
-// create_linear_issue_snapshots / create_linear_project_snapshots. A database
-// that migrated under upstream v1.3.1 FIRST and then opens under this binary
-// carries rows 25/26 with upstream's content hashes: the MAX-based cursor runs
-// only 27-29, the two snapshot tables are never created, migrate reports
-// current and the doctor reports them missing (gf-9x2 codex gate Medium at
-// ignored/0025:13). Never a renumbering: the fingerprint is the recorded
-// content hash of row 25 or 26 equalling the sha256 of this binary's 0028/0029
-// bytes, and the cure is the same as the other chains — delete rows
-// 25..MAX(version) so the same pass re-runs 25-29: the fork's 25/26 create the
-// tables (CREATE TABLE IF NOT EXISTS), 27 and 28 are INFORMATION_SCHEMA-guarded
-// no-ops on this shape, 29 is a marker. Rows recorded before the content_hash
-// column shipped carry NULL and cannot fingerprint; upstream v1.3.x has
-// recorded hashes since #4259, before its 0025 existed, so that shape does not
-// arise from a v1.3.1 base.
-//
-// The planner only runs on a pass that has migration work (MigrateUp gates it
-// on migrationWorkNeeded), which an upstream-base store at 25/26 always has
-// (27-29 pending). A store that an older fork binary already advanced to 29 on
-// top of upstream's rows has no pending work; VerifyForkLineageState names
-// that shape and its clone-local manual step instead of promising a rewrite.
-const upstreamIgnoredBaseScheme = "upstream-1.3.1 ignored base"
+// (The upstream-1.3.1 ignored-base reconciliation that stood here until the
+// v1.4.0 upmerge is gone with the renumbering it compensated for: upstream's
+// ignored 0025/0026 are back at their own numbers, so a store whose rows 25/26
+// carry upstream's hashes is simply correct and resumes at 0027.)
 
-// upstreamIgnoredBaseFiles maps upstream v1.3.1's ignored cursor rows to the
-// files of this lineage that carry the byte-identical content.
-var upstreamIgnoredBaseFiles = map[int]string{
-	25: "0028_add_events_journal_actor.up.sql",
-	26: "0029_dep_rekey_dedup_marker.up.sql",
-}
-
-// hasUpstreamIgnoredBaseCursorFrom reports whether src's row 25 or 26 was
-// recorded by upstream v1.3.1: its content_hash equals the hash of the file
-// this lineage ships as 0028/0029. A cursor without the content_hash column,
-// or rows with NULL hashes, cannot fingerprint and read as false.
-func hasUpstreamIgnoredBaseCursorFrom(ctx context.Context, db DBConn, src migrationSource) (bool, error) {
-	hasHash, err := src.hasContentHashColumn(ctx, db)
-	if err != nil || !hasHash {
+// hasPreV14MainCursor reports the fork-numbered main cursor the v1.4.0
+// upmerge reconciles: row 73 (the fork's create_attachments) beside row 56
+// (the 2026-08 upmerge has run) and without row 67 (upstream's
+// add_versioned_beads_schema). Upstream's series records 0067 before it can
+// record 0073 and a pass cut short records prefixes only — it can leave 67
+// without 73, never 73 without 67. Row 56 keeps this fingerprint and the
+// 2026-08 one (73 without 56) mutually exclusive.
+func hasPreV14MainCursor(ctx context.Context, db DBConn) (bool, error) {
+	has73, err := cursorRowExists(ctx, db, mainSource.cursorTable, 73)
+	if err != nil || !has73 {
 		return false, err
 	}
-	versions := make([]int, 0, len(upstreamIgnoredBaseFiles))
-	for v := range upstreamIgnoredBaseFiles {
-		versions = append(versions, v)
+	has56, err := cursorRowExists(ctx, db, mainSource.cursorTable, 56)
+	if err != nil || !has56 {
+		return false, err
 	}
-	sort.Ints(versions)
-	for _, version := range versions {
-		var recorded sql.NullString
-		//nolint:gosec // G202: src.cursorTable is one of the hardcoded cursor table names.
-		err := db.QueryRowContext(ctx,
-			"SELECT content_hash FROM "+src.cursorTable+" WHERE version = ?", version).Scan(&recorded)
-		if err == sql.ErrNoRows {
-			continue
-		}
-		if err != nil {
-			if dberrors.IsTableNotExist(err) {
-				return false, nil
-			}
-			return false, fmt.Errorf("reading %s content hash for version %d: %w", src.cursorTable, version, err)
-		}
-		if !recorded.Valid || recorded.String == "" {
-			continue
-		}
-		data, err := src.files.ReadFile(src.dir + "/" + upstreamIgnoredBaseFiles[version])
-		if err != nil {
-			return false, fmt.Errorf("reading embedded %s: %w", upstreamIgnoredBaseFiles[version], err)
-		}
-		sum := sha256.Sum256(data)
-		if recorded.String == hex.EncodeToString(sum[:]) {
-			return true, nil
-		}
-	}
-	return false, nil
+	has67, err := cursorRowExists(ctx, db, mainSource.cursorTable, 67)
+	return !has67, err
 }
 
-func upstreamIgnoredBaseAbsentProbes(ctx context.Context, db DBConn) []lineageEffectProbe {
-	// The fork's 25/26 never ran on this shape, so their tables must be
-	// ABSENT; a present table beside upstream's hashes is a state this
-	// binary declines to rewrite.
-	return []lineageEffectProbe{
-		{"table linear_issue_snapshots (fork ignored 0025)", func() (bool, error) { return tableExists(ctx, db, "linear_issue_snapshots") }},
-		{"table linear_project_snapshots (fork ignored 0026)", func() (bool, error) { return tableExists(ctx, db, "linear_project_snapshots") }},
-	}
-}
-
-func planUpstreamIgnoredBaseCursor(ctx context.Context, db DBConn) (*cursorRewrite, error) {
-	return planUpstreamIgnoredBaseCursorFrom(ctx, db, ignoredSource)
-}
-
-func planUpstreamIgnoredBaseCursorFrom(ctx context.Context, db DBConn, src migrationSource) (*cursorRewrite, error) {
-	base, err := hasUpstreamIgnoredBaseCursorFrom(ctx, db, src)
-	if err != nil || !base {
+func planV14UpmergeMainCursor(ctx context.Context, db DBConn) (*cursorRewrite, error) {
+	preV14, err := hasPreV14MainCursor(ctx, db)
+	if err != nil || !preV14 {
 		return nil, err
 	}
+
+	current, err := cursorMaxVersion(ctx, db, mainSource.cursorTable)
+	if err != nil {
+		return nil, err
+	}
+	if current != 73 {
+		return nil, fmt.Errorf(
+			"schema_migrations has fork row 73 without upstream row 67 but MAX(version)=%d; cursor state is neither the fork's v73 (MAX=73) nor merged-lineage (row 67 present) — %w",
+			current, errRefusedRewrite)
+	}
+
+	// The same four effects the 2026-08 chain verifies: the fork DDL recorded
+	// under 70-73 must be present before the rows that say so are deleted.
+	for _, p := range upmergeMainEffectProbes(ctx, db) {
+		ok, err := p.ok()
+		if err != nil {
+			return nil, fmt.Errorf("verifying pre-v1.4.0 lineage (%s): %w", p.desc, err)
+		}
+		if !ok {
+			return nil, fmt.Errorf(
+				"schema_migrations records fork migrations 70-73 but %s is missing; schema does not match the recorded cursor — %w",
+				p.desc, errRefusedRewrite)
+		}
+	}
+
+	if err := verifyForkCursorHashes(ctx, db, mainSource, upmergeMainFiles); err != nil {
+		return nil, err
+	}
+	return &cursorRewrite{desc: "pre-v1.4.0 main cursor", table: mainSource.cursorTable, lo: 70, hi: 73}, nil
+}
+
+func hasPreV14IgnoredCursor(ctx context.Context, db DBConn) (bool, error) {
+	return hasPreV14IgnoredCursorFrom(ctx, db, ignoredSource)
+}
+
+// hasPreV14IgnoredCursorFrom reports the fork-numbered ignored cursor: row 27
+// recorded while wisps exists without current_revision. Upstream's ignored
+// 0027 adds that column, so on upstream's numbering the row cannot stand
+// without it; on the fork's, row 27 is add_wisp_comment_external_ref and the
+// column has never been added. A clone whose wisps table is missing
+// altogether is not this shape: the cursor-reality check reads its cursor as
+// 0 and the pass replays the whole series by itself.
+func hasPreV14IgnoredCursorFrom(ctx context.Context, db DBConn, src migrationSource) (bool, error) {
+	has27, err := cursorRowExists(ctx, db, src.cursorTable, 27)
+	if err != nil || !has27 {
+		return false, err
+	}
+	hasWisps, err := tableExists(ctx, db, "wisps")
+	if err != nil || !hasWisps {
+		return false, err
+	}
+	hasRevision, err := columnExists(ctx, db, "wisps", "current_revision")
+	return !hasRevision, err
+}
+
+func planV14UpmergeIgnoredCursor(ctx context.Context, db DBConn) (*cursorRewrite, error) {
+	return planV14UpmergeIgnoredCursorFrom(ctx, db, ignoredSource)
+}
+
+func planV14UpmergeIgnoredCursorFrom(ctx context.Context, db DBConn, src migrationSource) (*cursorRewrite, error) {
+	preV14, err := hasPreV14IgnoredCursorFrom(ctx, db, src)
+	if err != nil || !preV14 {
+		return nil, err
+	}
+
+	// The recorded MAX, not currentVersion's healed reading: on this shape
+	// wisp_id_tombstones (upstream ignored 0030) is absent and the reality
+	// check floors the reading. See cursorMaxVersion.
 	current, err := cursorMaxVersion(ctx, db, src.cursorTable)
 	if err != nil {
 		return nil, err
 	}
-	for _, probe := range upstreamIgnoredBaseAbsentProbes(ctx, db) {
-		present, err := probe.ok()
-		if err != nil {
-			return nil, fmt.Errorf("verifying upstream-base lineage (%s): %w", probe.desc, err)
-		}
-		if present {
-			return nil, fmt.Errorf(
-				"ignored_schema_migrations rows 25-26 carry upstream v1.3.1 content hashes but %s is present; schema does not match the recorded cursor — %w",
-				probe.desc, errRefusedRewrite)
-		}
+	if current < v14ForkIgnoredMin || current > v14ForkIgnoredMax {
+		return nil, fmt.Errorf(
+			"ignored_schema_migrations has row 27 without wisps.current_revision but MAX(version)=%d; cursor state is neither the fork's numbering (MAX %d-%d) nor merged-lineage (upstream ignored 0027 applied) — %w",
+			current, v14ForkIgnoredMin, v14ForkIgnoredMax, errRefusedRewrite)
 	}
-	return &cursorRewrite{desc: "upstream-base ignored cursor", table: ignoredSource.cursorTable, lo: 25, hi: current}, nil
+
+	// No effect probes on this chain: every file the rewrite makes pending
+	// (0025-0034) guards its own DDL, so a clone-local table lost out of band
+	// is re-created by the re-run rather than refused here. The recorded
+	// content hashes are still cross-checked — a row recorded against bytes
+	// this binary has never seen is not this lineage's.
+	if err := verifyForkCursorHashes(ctx, db, src, v14UpmergeIgnoredFiles); err != nil {
+		return nil, err
+	}
+	return &cursorRewrite{desc: "pre-v1.4.0 ignored cursor", table: ignoredSource.cursorTable, lo: 25, hi: current}, nil
 }
 
 // cursorRewrite is one verified fork-cursor rewrite. The reconcile pass is
@@ -694,18 +769,31 @@ func planForkLineageRewrites(ctx context.Context, db DBConn) ([]cursorRewrite, e
 	if upIgnored != nil {
 		rewrites = append(rewrites, *upIgnored)
 	}
-	// The upstream v1.3.1 ignored base (gf-4c9 row 3) is probed only when no
-	// other ignored rewrite was planned: the shapes are mutually exclusive
-	// (bd-dn6 MAX 11, pre-upmerge MAX 22, upstream base rows 25/26 with
-	// upstream's hashes), and a chain already being rewritten needs no second
-	// fingerprint read.
+	// v1.4.0 upmerge (see the block comment above v14UpmergeIgnoredFiles).
+	// The main fingerprint (73 beside 56, without 67) excludes the 2026-08 one
+	// (73 without 56) by construction. The two v1.4.0 chains are probed
+	// independently, like the 2026-08 pair and for one reason more: a clone
+	// that pulled an already-migrated main chain shows no main fingerprint
+	// and still owes its clone-local ignored chain the rewrite.
+	v14Main, err := planV14UpmergeMainCursor(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if v14Main != nil {
+		rewrites = append(rewrites, *v14Main)
+	}
+	// The ignored fingerprint (row 27 without wisps.current_revision) is read
+	// only when no older ignored rewrite was planned: the shapes are mutually
+	// exclusive by their recorded MAX (bd-dn6 11, pre-upmerge 22, this one
+	// 27-29), and a chain already being rewritten from below 25 re-runs the
+	// whole range anyway.
 	if !ignoredPlanned && upIgnored == nil {
-		upBase, err := planUpstreamIgnoredBaseCursorFrom(ctx, db, ignoredCursor)
+		v14Ignored, err := planV14UpmergeIgnoredCursorFrom(ctx, db, ignoredCursor)
 		if err != nil {
 			return nil, err
 		}
-		if upBase != nil {
-			rewrites = append(rewrites, *upBase)
+		if v14Ignored != nil {
+			rewrites = append(rewrites, *v14Ignored)
 		}
 	}
 	return rewrites, nil
@@ -985,15 +1073,18 @@ func verifyForkCursorHashes(ctx context.Context, db DBConn, src migrationSource,
 	return nil
 }
 
-// ForkLineageStatus classifies a database's position relative to the bd-dn6
-// and 2026-08 upmerge fork migration renumberings. Used by `bd doctor` to
-// verify prod databases before and after the binary swap.
+// ForkLineageStatus classifies a database's position relative to the fork
+// migration renumberings (bd-dn6, the 2026-08 upmerge, the v1.4.0 upmerge).
+// Used by `bd doctor` to verify prod databases before and after the binary
+// swap.
 type ForkLineageStatus string
 
 const (
-	// ForkLineagePreMerge: pre-merge fork cursor rows present (main 54 and/or
-	// ignored 11, or pre-upmerge main 73 / ignored 22 without upstream
-	// rows 56 / 14); reconciliation will run on the next migration pass.
+	// ForkLineagePreMerge: fork-numbered cursor rows present (main 54 and/or
+	// ignored 11; pre-upmerge main 73 / ignored 22 without upstream rows
+	// 56 / 14; or the pre-v1.4.0 main 73 without upstream row 67 / ignored 27
+	// without wisps.current_revision); reconciliation will run on the next
+	// migration pass.
 	ForkLineagePreMerge ForkLineageStatus = "pre-merge"
 	// ForkLineageReconciled: renumbered rows recorded and every verified
 	// effect from both lineages is present.
@@ -1007,6 +1098,15 @@ const (
 	ForkLineageInconsistent ForkLineageStatus = "inconsistent"
 )
 
+// forkMainRenumberedMin is the first main-chain number the fork's own files
+// occupy since the v1.4.0 upmerge (0075-0078). A main cursor at or past it
+// has the renumbered rows to verify.
+const forkMainRenumberedMin = 75
+
+// forkIgnoredRenumberedMax is the last ignored-chain number the fork's own
+// files occupy since the v1.4.0 upmerge (0032-0034).
+const forkIgnoredRenumberedMax = 34
+
 // ForkLineageReport is the result of VerifyForkLineageState.
 type ForkLineageReport struct {
 	Status         ForkLineageStatus
@@ -1014,16 +1114,17 @@ type ForkLineageReport struct {
 	IgnoredVersion int
 	// IgnoredCursorMax is the recorded MAX(version) of ignored_schema_migrations.
 	// It differs from IgnoredVersion when the cursor-reality check (gh 5033)
-	// has healed the reading to 0 because a clone-local sentinel is absent —
-	// the pre-upmerge shape whose refusal read "MAX(version)=0" (gp-w0nu).
+	// has floored the reading because a clone-local sentinel is absent — the
+	// pre-upmerge shape whose refusal read "MAX(version)=0" (gp-w0nu).
 	// IgnoredCursorNote then says so in one line; the reconciler compares the
 	// recorded MAX (cursorMaxVersion), so the doctor's fingerprint arithmetic
 	// below uses it too.
 	IgnoredCursorMax  int
 	IgnoredCursorNote string
 	Problems          []string // populated when Status == ForkLineageInconsistent
-	// PreMergeSchemes names the detected renumberings: bd-dn6 and/or
-	// 2026-08 upmerge. Populated even when a cursor MAX is inconsistent.
+	// PreMergeSchemes names the detected renumberings: bd-dn6, 2026-08
+	// upmerge and/or v1.4.0 upmerge. Populated even when a cursor MAX is
+	// inconsistent.
 	PreMergeSchemes []string
 }
 
@@ -1034,9 +1135,34 @@ type preMergeExpectedProbe struct {
 	problem string
 }
 
+// forkRows70to73Probes are the four fork cursor rows of a store that recorded
+// the fork's main files at 70-73 (the 2026-08 and the pre-v1.4.0 shapes).
+func forkRows70to73Probes(ctx context.Context, db DBConn) []lineageEffectProbe {
+	return []lineageEffectProbe{
+		{"cursor row 0070 (fork create_linear_label_snapshots)", func() (bool, error) { return cursorRowExists(ctx, db, mainSource.cursorTable, 70) }},
+		{"cursor row 0071 (fork linear_snapshots_dolt_ignore)", func() (bool, error) { return cursorRowExists(ctx, db, mainSource.cursorTable, 71) }},
+		{"cursor row 0072 (fork add_comment_external_ref)", func() (bool, error) { return cursorRowExists(ctx, db, mainSource.cursorTable, 72) }},
+		{"cursor row 0073 (fork create_attachments)", func() (bool, error) { return cursorRowExists(ctx, db, mainSource.cursorTable, 73) }},
+	}
+}
+
+// mainLineageTailProbes are the effects every main chain past the bd-dn6
+// reconcile shows whatever numbers its fork rows carry: the fork's
+// external_ref index and upstream's 0051/0052.
+func mainLineageTailProbes(ctx context.Context, db DBConn) []lineageEffectProbe {
+	return []lineageEffectProbe{
+		{"index comments.idx_comments_external_ref (fork add_comment_external_ref)", func() (bool, error) { return indexExists(ctx, db, "comments", "idx_comments_external_ref") }},
+		{"index issues.idx_issues_status_updated_at (upstream 0052)", func() (bool, error) { return indexExists(ctx, db, "issues", "idx_issues_status_updated_at") }},
+		{"index issues.idx_issues_defer_until (upstream 0052)", func() (bool, error) { return indexExists(ctx, db, "issues", "idx_issues_defer_until") }},
+		{"events.id DEFAULT dropped (upstream 0051)", func() (bool, error) { return columnDefaultAbsent(ctx, db, "events", "id") }},
+		{"comments.id DEFAULT dropped (upstream 0051)", func() (bool, error) { return columnDefaultAbsent(ctx, db, "comments", "id") }},
+	}
+}
+
 func preMergeMainExpectedProbes(ctx context.Context, db DBConn, preUpmerge bool) []preMergeExpectedProbe {
 	if preUpmerge {
-		return combinePreMergeExpectedProbes(upmergeMainEffectProbes(ctx, db), mainReconciledProbes(ctx, db),
+		return combinePreMergeExpectedProbes(upmergeMainEffectProbes(ctx, db),
+			append(forkRows70to73Probes(ctx, db), mainLineageTailProbes(ctx, db)...),
 			"schema_migrations records fork migrations 70-73 but %s is missing; schema does not match the recorded cursor")
 	}
 	// bd-dn6 has not applied upstream 0051 onward. Reconciliation renumbers
@@ -1046,10 +1172,19 @@ func preMergeMainExpectedProbes(ctx context.Context, db DBConn, preUpmerge bool)
 		fmt.Sprintf("schema_migrations records fork migrations 51-%d but %%s is missing; schema does not match the recorded cursor", forkPreMergeMainMax))
 }
 
+// preV14MainExpectedProbes is the pre-v1.4.0 main chain's expected set: the
+// planner's four fork effects, the four fork rows and the lineage tail. The
+// shape differs from the 2026-08 one only in the upstream rows beside it, so
+// the set is the same.
+func preV14MainExpectedProbes(ctx context.Context, db DBConn) []preMergeExpectedProbe {
+	return preMergeMainExpectedProbes(ctx, db, true)
+}
+
 func preMergeIgnoredExpectedProbes(ctx context.Context, db DBConn, preUpmerge bool, recordedMax int) []preMergeExpectedProbe {
 	if preUpmerge {
 		// Use the recorded cursor, not the healed reading: a pre-upmerge
-		// cursor at 22 requires the tail's 20 block but not its 25 block.
+		// cursor at 22 requires the tail's 20 block but not its renumbered
+		// block.
 		return combinePreMergeExpectedProbes(upmergeIgnoredEffectProbes(ctx, db), ignoredReconciledProbes(ctx, db, recordedMax),
 			"ignored_schema_migrations records fork migrations 20-22 but %s is missing; schema does not match the recorded cursor")
 	}
@@ -1077,23 +1212,20 @@ func combinePreMergeExpectedProbes(planner, tail []lineageEffectProbe, refusal s
 }
 
 // mainReconciledProbes verifies the main chain once its cursor is in the
-// renumbered range, also expected on a pre-upmerge chain.
+// renumbered range (0075-0078 since the v1.4.0 upmerge).
 func mainReconciledProbes(ctx context.Context, db DBConn) []lineageEffectProbe {
-	return []lineageEffectProbe{
-		{"cursor row 0070 (fork create_linear_label_snapshots)", func() (bool, error) { return cursorRowExists(ctx, db, mainSource.cursorTable, 70) }},
-		{"cursor row 0071 (fork linear_snapshots_dolt_ignore)", func() (bool, error) { return cursorRowExists(ctx, db, mainSource.cursorTable, 71) }},
-		{"cursor row 0072 (fork add_comment_external_ref)", func() (bool, error) { return cursorRowExists(ctx, db, mainSource.cursorTable, 72) }},
-		{"cursor row 0073 (fork create_attachments)", func() (bool, error) { return cursorRowExists(ctx, db, mainSource.cursorTable, 73) }},
-		{"table linear_label_snapshots (fork 0070)", func() (bool, error) { return tableExists(ctx, db, "linear_label_snapshots") }},
-		{"column comments.external_ref (fork 0072)", func() (bool, error) { return columnExists(ctx, db, "comments", "external_ref") }},
-		{"column comments.updated_at (fork 0072)", func() (bool, error) { return columnExists(ctx, db, "comments", "updated_at") }},
-		{"index comments.idx_comments_external_ref (fork 0072)", func() (bool, error) { return indexExists(ctx, db, "comments", "idx_comments_external_ref") }},
-		{"table attachments (fork 0073)", func() (bool, error) { return tableExists(ctx, db, "attachments") }},
-		{"index issues.idx_issues_status_updated_at (upstream 0052)", func() (bool, error) { return indexExists(ctx, db, "issues", "idx_issues_status_updated_at") }},
-		{"index issues.idx_issues_defer_until (upstream 0052)", func() (bool, error) { return indexExists(ctx, db, "issues", "idx_issues_defer_until") }},
-		{"events.id DEFAULT dropped (upstream 0051)", func() (bool, error) { return columnDefaultAbsent(ctx, db, "events", "id") }},
-		{"comments.id DEFAULT dropped (upstream 0051)", func() (bool, error) { return columnDefaultAbsent(ctx, db, "comments", "id") }},
+	probes := []lineageEffectProbe{
+		{"cursor row 0075 (fork create_linear_label_snapshots)", func() (bool, error) { return cursorRowExists(ctx, db, mainSource.cursorTable, 75) }},
+		{"cursor row 0076 (fork linear_snapshots_dolt_ignore)", func() (bool, error) { return cursorRowExists(ctx, db, mainSource.cursorTable, 76) }},
+		{"cursor row 0077 (fork add_comment_external_ref)", func() (bool, error) { return cursorRowExists(ctx, db, mainSource.cursorTable, 77) }},
+		{"cursor row 0078 (fork create_attachments)", func() (bool, error) { return cursorRowExists(ctx, db, mainSource.cursorTable, 78) }},
+		{"cursor row 0067 (upstream add_versioned_beads_schema)", func() (bool, error) { return cursorRowExists(ctx, db, mainSource.cursorTable, 67) }},
+		{"table linear_label_snapshots (fork 0075)", func() (bool, error) { return tableExists(ctx, db, "linear_label_snapshots") }},
+		{"column comments.external_ref (fork 0077)", func() (bool, error) { return columnExists(ctx, db, "comments", "external_ref") }},
+		{"column comments.updated_at (fork 0077)", func() (bool, error) { return columnExists(ctx, db, "comments", "updated_at") }},
+		{"table attachments (fork 0078)", func() (bool, error) { return tableExists(ctx, db, "attachments") }},
 	}
+	return append(probes, mainLineageTailProbes(ctx, db)...)
 }
 
 func ignoredReconciledProbes(ctx context.Context, db DBConn, version int) []lineageEffectProbe {
@@ -1101,7 +1233,7 @@ func ignoredReconciledProbes(ctx context.Context, db DBConn, version int) []line
 	// The ignored chain is clone-local; a fresh clone of a reconciled
 	// database legitimately has an empty ignored cursor until its first
 	// migration pass materializes the local tables. Only verify the ignored
-	// effects once the cursor reached the renumbered range.
+	// effects once the cursor reached the range that carries them.
 	if version >= 20 {
 		probes = append(probes,
 			// Row 20 carried the fork's create_linear_issue_snapshots before
@@ -1109,18 +1241,21 @@ func ignoredReconciledProbes(ctx context.Context, db DBConn, version int) []line
 			// after it; either way a cursor at or past 20 must have the row.
 			lineageEffectProbe{"cursor row 0020 (ignored chain)", func() (bool, error) { return cursorRowExists(ctx, db, ignoredSource.cursorTable, 20) }},
 			lineageEffectProbe{"cursor row 0021 (ignored chain)", func() (bool, error) { return cursorRowExists(ctx, db, ignoredSource.cursorTable, 21) }},
-			lineageEffectProbe{"table linear_issue_snapshots (fork ignored 0020/0025)", func() (bool, error) { return tableExists(ctx, db, "linear_issue_snapshots") }},
-			lineageEffectProbe{"table linear_project_snapshots (fork ignored 0021/0026)", func() (bool, error) { return tableExists(ctx, db, "linear_project_snapshots") }},
 			lineageEffectProbe{"wisp_events.id DEFAULT dropped (upstream ignored 0010)", func() (bool, error) { return columnDefaultAbsent(ctx, db, "wisp_events", "id") }},
 		)
 	}
-	// Past the 2026-08 upmerge renumbering, the fork's ignored migrations are
-	// recorded at 25-27.
-	if version >= 25 {
+	// Past the v1.4.0 upmerge renumbering the fork's ignored migrations are
+	// recorded at 32-34, above upstream's 0025-0031. A cursor between 25 and
+	// 33 is upstream's numbering on its way up and has no fork row to show
+	// yet.
+	if version >= forkIgnoredRenumberedMax {
 		probes = append(probes,
-			lineageEffectProbe{"cursor row 0025 (fork ignored create_linear_issue_snapshots)", func() (bool, error) { return cursorRowExists(ctx, db, ignoredSource.cursorTable, 25) }},
-			lineageEffectProbe{"cursor row 0026 (fork ignored create_linear_project_snapshots)", func() (bool, error) { return cursorRowExists(ctx, db, ignoredSource.cursorTable, 26) }},
-			lineageEffectProbe{"cursor row 0027 (fork ignored add_wisp_comment_external_ref)", func() (bool, error) { return cursorRowExists(ctx, db, ignoredSource.cursorTable, 27) }},
+			lineageEffectProbe{"cursor row 0032 (fork ignored create_linear_issue_snapshots)", func() (bool, error) { return cursorRowExists(ctx, db, ignoredSource.cursorTable, 32) }},
+			lineageEffectProbe{"cursor row 0033 (fork ignored create_linear_project_snapshots)", func() (bool, error) { return cursorRowExists(ctx, db, ignoredSource.cursorTable, 33) }},
+			lineageEffectProbe{"cursor row 0034 (fork ignored add_wisp_comment_external_ref)", func() (bool, error) { return cursorRowExists(ctx, db, ignoredSource.cursorTable, 34) }},
+			lineageEffectProbe{"table linear_issue_snapshots (fork ignored 0032)", func() (bool, error) { return tableExists(ctx, db, "linear_issue_snapshots") }},
+			lineageEffectProbe{"table linear_project_snapshots (fork ignored 0033)", func() (bool, error) { return tableExists(ctx, db, "linear_project_snapshots") }},
+			lineageEffectProbe{"column wisps.current_revision (upstream ignored 0027)", func() (bool, error) { return columnExists(ctx, db, "wisps", "current_revision") }},
 		)
 	}
 	return probes
@@ -1142,7 +1277,7 @@ func VerifyForkLineageState(ctx context.Context, db DBConn) (ForkLineageReport, 
 	}
 	if report.IgnoredCursorMax != report.IgnoredVersion {
 		report.IgnoredCursorNote = fmt.Sprintf(
-			"ignored_schema_migrations records MAX(version)=%d but the cursor-reality check reads it as %d because a clone-local sentinel (wisps, wisp_dependencies or leases.granted_node) is absent; the ignored series is clone-local and the next migration pass re-runs it from %d — the fork reconciler compares the recorded MAX, not this reading",
+			"ignored_schema_migrations records MAX(version)=%d but the cursor-reality check reads it as %d because a clone-local sentinel table or column is absent; the ignored series is clone-local and the next migration pass re-runs it from %d — the fork reconciler compares the recorded MAX, not this reading",
 			report.IgnoredCursorMax, report.IgnoredVersion, report.IgnoredVersion)
 	}
 	has54, err := cursorRowExists(ctx, db, mainSource.cursorTable, forkPreMergeMainMax)
@@ -1189,11 +1324,22 @@ func VerifyForkLineageState(ctx context.Context, db DBConn) (ForkLineageReport, 
 	if err != nil {
 		return report, err
 	}
+	preV14Main, err := hasPreV14MainCursor(ctx, db)
+	if err != nil {
+		return report, err
+	}
+	preV14Ignored, err := hasPreV14IgnoredCursor(ctx, db)
+	if err != nil {
+		return report, err
+	}
 	if has54 || has11 {
 		report.PreMergeSchemes = append(report.PreMergeSchemes, "bd-dn6")
 	}
 	if preUpmergeMain || preUpmergeIgnored {
 		report.PreMergeSchemes = append(report.PreMergeSchemes, "2026-08 upmerge")
+	}
+	if preV14Main || preV14Ignored {
+		report.PreMergeSchemes = append(report.PreMergeSchemes, v14UpmergeScheme)
 	}
 	// Check every detected fingerprint before returning PreMerge: one chain
 	// may need reconciliation while the other has a cursor it will refuse.
@@ -1202,18 +1348,22 @@ func VerifyForkLineageState(ctx context.Context, db DBConn) (ForkLineageReport, 
 	for _, fingerprint := range []struct {
 		present bool
 		table   string
-		wantMax int
+		row     int
+		minMax  int
+		maxMax  int
 		gotMax  int
 	}{
-		{has54, mainSource.cursorTable, forkPreMergeMainMax, report.MainVersion},
-		{has11, ignoredSource.cursorTable, forkPreMergeIgnoredMax, report.IgnoredCursorMax},
-		{preUpmergeMain, mainSource.cursorTable, 73, report.MainVersion},
-		{preUpmergeIgnored, ignoredSource.cursorTable, 22, report.IgnoredCursorMax},
+		{has54, mainSource.cursorTable, forkPreMergeMainMax, forkPreMergeMainMax, forkPreMergeMainMax, report.MainVersion},
+		{has11, ignoredSource.cursorTable, forkPreMergeIgnoredMax, forkPreMergeIgnoredMax, forkPreMergeIgnoredMax, report.IgnoredCursorMax},
+		{preUpmergeMain, mainSource.cursorTable, 73, 73, 73, report.MainVersion},
+		{preUpmergeIgnored, ignoredSource.cursorTable, 22, 22, 22, report.IgnoredCursorMax},
+		{preV14Main, mainSource.cursorTable, 73, 73, 73, report.MainVersion},
+		{preV14Ignored, ignoredSource.cursorTable, 27, v14ForkIgnoredMin, v14ForkIgnoredMax, report.IgnoredCursorMax},
 	} {
-		if fingerprint.present && fingerprint.gotMax != fingerprint.wantMax {
+		if fingerprint.present && (fingerprint.gotMax < fingerprint.minMax || fingerprint.gotMax > fingerprint.maxMax) {
 			report.Problems = append(report.Problems, fmt.Sprintf(
 				"%s row %d coexists with MAX(version)=%d; reconciliation will refuse this cursor",
-				fingerprint.table, fingerprint.wantMax, fingerprint.gotMax))
+				fingerprint.table, fingerprint.row, fingerprint.gotMax))
 		}
 	}
 	if len(report.Problems) > 0 {
@@ -1222,7 +1372,9 @@ func VerifyForkLineageState(ctx context.Context, db DBConn) (ForkLineageReport, 
 	}
 	// Verify the complete expected set for each pre-merge scheme after all
 	// MAX checks. Planner effects lead, followed by any additional tail
-	// effects that must already be present for this scheme.
+	// effects that must already be present for this scheme. The pre-v1.4.0
+	// ignored chain has no expected set: its planner verifies recorded
+	// hashes only, because every file its rewrite re-runs guards its own DDL.
 	for _, chain := range []struct {
 		present bool
 		probes  []preMergeExpectedProbe
@@ -1231,6 +1383,7 @@ func VerifyForkLineageState(ctx context.Context, db DBConn) (ForkLineageReport, 
 		{has11, preMergeIgnoredExpectedProbes(ctx, db, false, report.IgnoredCursorMax)},
 		{preUpmergeMain, preMergeMainExpectedProbes(ctx, db, true)},
 		{preUpmergeIgnored, preMergeIgnoredExpectedProbes(ctx, db, true, report.IgnoredCursorMax)},
+		{preV14Main, preV14MainExpectedProbes(ctx, db)},
 	} {
 		if !chain.present {
 			continue
@@ -1247,13 +1400,15 @@ func VerifyForkLineageState(ctx context.Context, db DBConn) (ForkLineageReport, 
 	}
 	// Reconciliation only repairs the pre-merge chains. Before promising it,
 	// verify any other chain already in its reconciled range using the same
-	// probes as the fully reconciled path below.
+	// probes as the fully reconciled path below. A clone that pulled a main
+	// chain another clone migrated is the standing case: main reconciled,
+	// its own ignored chain still to rewrite.
 	if len(report.PreMergeSchemes) > 0 {
 		var probes []lineageEffectProbe
-		if !has54 && !preUpmergeMain && report.MainVersion >= 70 {
+		if !has54 && !preUpmergeMain && !preV14Main && report.MainVersion >= forkMainRenumberedMin {
 			probes = append(probes, mainReconciledProbes(ctx, db)...)
 		}
-		if !has11 && !preUpmergeIgnored {
+		if !has11 && !preUpmergeIgnored && !preV14Ignored {
 			probes = append(probes, ignoredReconciledProbes(ctx, db, report.IgnoredVersion)...)
 		}
 		for _, p := range probes {
@@ -1267,9 +1422,6 @@ func VerifyForkLineageState(ctx context.Context, db DBConn) (ForkLineageReport, 
 		}
 	}
 	if len(report.Problems) > 0 {
-		if classified, err := classifyUpstreamIgnoredBase(ctx, db, &report); err != nil || classified {
-			return report, err
-		}
 		report.Status = ForkLineageInconsistent
 		return report, nil
 	}
@@ -1278,7 +1430,7 @@ func VerifyForkLineageState(ctx context.Context, db DBConn) (ForkLineageReport, 
 		return report, nil
 	}
 
-	if report.MainVersion < 70 {
+	if report.MainVersion < forkMainRenumberedMin {
 		report.Status = ForkLineageNotApplicable
 		return report, nil
 	}
@@ -1295,72 +1447,11 @@ func VerifyForkLineageState(ctx context.Context, db DBConn) (ForkLineageReport, 
 		}
 	}
 	if len(report.Problems) > 0 {
-		if classified, err := classifyUpstreamIgnoredBase(ctx, db, &report); err != nil || classified {
-			return report, err
-		}
 		report.Status = ForkLineageInconsistent
 		return report, nil
 	}
 	report.Status = ForkLineageReconciled
 	return report, nil
-}
-
-// classifyUpstreamIgnoredBase re-reads a report whose reconciled-range probes
-// found the fork's snapshot tables (or the cursor rows after them) missing and
-// asks whether the ignored cursor was recorded by upstream v1.3.1
-// (hasUpstreamIgnoredBaseCursorFrom). It only fires when EVERY problem is one
-// of that shape's and both snapshot tables are absent, so an unrelated drift
-// (or a state the planner would refuse) is never relabeled. A fingerprinted
-// cursor with ignored versions still pending becomes PreMerge — the next
-// migration pass reconciles it (planUpstreamIgnoredBaseCursor). One an older
-// fork binary already carried to the latest version has no pending work, so
-// the reconciler never runs: it stays Inconsistent with the clone-local manual
-// step named. Returns whether the report was classified.
-func classifyUpstreamIgnoredBase(ctx context.Context, db DBConn, report *ForkLineageReport) (bool, error) {
-	if len(report.Problems) == 0 {
-		return false, nil
-	}
-	// The planner's own precondition, read off the probes that already ran:
-	// BOTH snapshot tables absent (planUpstreamIgnoredBaseCursorFrom refuses
-	// when either is present, so a report missing only one of them must keep
-	// its inconsistency diagnostic rather than promise a rewrite that will be
-	// refused), and nothing else wrong.
-	issueMissing, projectMissing := false, false
-	for _, problem := range report.Problems {
-		switch {
-		case strings.Contains(problem, "table linear_issue_snapshots"):
-			issueMissing = true
-		case strings.Contains(problem, "table linear_project_snapshots"):
-			projectMissing = true
-		case strings.Contains(problem, "cursor row 0027"):
-		default:
-			return false, nil
-		}
-	}
-	if !issueMissing || !projectMissing {
-		return false, nil
-	}
-	base, err := hasUpstreamIgnoredBaseCursorFrom(ctx, db, ignoredSource)
-	if err != nil || !base {
-		return false, err
-	}
-	report.PreMergeSchemes = append(report.PreMergeSchemes, upstreamIgnoredBaseScheme)
-	// Eligibility is what MigrateUp itself asks (migrationWorkNeeded): any
-	// ignored version still pending — the healed reading, which the pass
-	// uses, below the series' latest — makes the next write run the planner,
-	// which deletes rows 25..MAX and re-runs the fork's 0025-0029. A cursor
-	// an older fork binary already carried to the latest version has no
-	// pending work, so no pass runs and the step is manual.
-	if report.IgnoredVersion < ignoredSource.latest() {
-		report.Problems = nil
-		report.Status = ForkLineagePreMerge
-		return true, nil
-	}
-	report.Problems = append(report.Problems, fmt.Sprintf(
-		"ignored_schema_migrations rows 25-26 carry upstream v1.3.1 content hashes (this lineage's 0028/0029) but the cursor is already at %d, so no migration pass is pending and the reconciler cannot re-run the fork's 0025-0029; on this clone (the ignored cursor is clone-local) run DELETE FROM ignored_schema_migrations WHERE version >= 25, then any bd write command",
-		report.IgnoredCursorMax))
-	report.Status = ForkLineageInconsistent
-	return true, nil
 }
 
 // indexExists reports whether the named index is present on table.
@@ -1420,6 +1511,28 @@ func tableExists(ctx context.Context, db DBConn, table string) (bool, error) {
 	return count > 0, nil
 }
 
+// consentPendingVersions is the pending list the migration-consent refusal
+// counts (checkMigrateConsent): PendingVersions, the fork-aware projection
+// the remote-migrate gate counts with, so both tell the operator how many
+// migrations the pass will really apply. On a store of this lineage at 73
+// that is the twelve migrations 67-78 (the reconcile takes rows 70-73 back
+// out first), not the five a count from MAX(version) gives.
+//
+// A fork-numbered cursor the reconcile would refuse (errRefusedRewrite: its
+// recorded rows and the schema disagree) has no projection. The consent check
+// is not where that is reported. Without consent such a store still gets the
+// consent refusal, counted from the cursor as it was before this function
+// existed, so the working-set-reconcile commands keep their way past it; with
+// consent the pass itself refuses, with the full diagnosis and before any
+// write.
+func consentPendingVersions(ctx context.Context, db DBConn) ([]int, error) {
+	pending, err := PendingVersions(ctx, db)
+	if err != nil && errors.Is(err, errRefusedRewrite) {
+		return mainSource.pendingVersions(ctx, db)
+	}
+	return pending, err
+}
+
 // mainVersionAfterForkReconcile projects the verified rewrite plan over the
 // existing cursor rows. A gap below the deleted range is significant: a
 // pre-upmerge cursor loses 70-73 and falls back to 55, not 69.
@@ -1427,7 +1540,7 @@ func mainVersionAfterForkReconcile(ctx context.Context, db DBConn, current int) 
 	// Pending main work must not validate clone-local ignored tables. The
 	// migration path verifies every chain before applying any rewrite.
 	var mainRewrites []cursorRewrite
-	for _, plan := range []func(context.Context, DBConn) (*cursorRewrite, error){planForkMainCursor, planUpmergeMainCursor} {
+	for _, plan := range []func(context.Context, DBConn) (*cursorRewrite, error){planForkMainCursor, planUpmergeMainCursor, planV14UpmergeMainCursor} {
 		rewrite, err := plan(ctx, db)
 		if err != nil {
 			return 0, err

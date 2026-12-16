@@ -21,7 +21,7 @@ import (
 )
 
 // Real-dolt regression tests for the fork-lineage cursor reconciliation
-// (gp-w0nu, boomtown's 2026-09-11 bd 1.2.2 roll). Everything here runs
+// (gp-w0nu, the 2026-09-11 bd 1.2.2 roll). Everything here runs
 // against a throwaway `dolt sql-server` on a free port under an empty HOME,
 // over ONE pinned connection — the same shape as the production server-mode
 // open (initSchemaOnDBWithBootstrapHeal pins a *sql.Conn and hands it to
@@ -246,18 +246,18 @@ func requireColumn(t *testing.T, ctx context.Context, db DBConn, table, column s
 	}
 }
 
-// buildPreUpmergeStore materializes the exact shape boomtown's stores (and
-// citadel's gp before 2026-08-31) were in after the Jul-27 fork binary
-// (5f149e74b, "bd 1.1.2") last migrated them, measured on a store that binary
-// built under a dolt 2.1.10 sql-server (gp-w0nu evidence 01):
+// buildPreUpmergeStore materializes the exact shape this lineage's stores
+// were in after the Jul-27 fork binary (5f149e74b, "bd 1.1.2") last migrated
+// them, measured on a store that binary built under a dolt 2.1.10 sql-server
+// (gp-w0nu evidence 01):
 //
 //	schema_migrations          1-55, 70-73   (MAX 73; row 54 = upstream lease
 //	                                          columns, row 55 dropped them again)
 //	ignored_schema_migrations  1-13, 20-22   (MAX 22; 20-22 = the fork files now
-//	                                          embedded as 0025-0027, byte-identical)
+//	                                          embedded as 0032-0034, byte-identical)
 //	issues.lease_expires_at    absent        (0055)
 //	leases.granted_node        absent        (upstream ignored 0016 never ran)
-//	wisp_comments.external_ref present       (fork ignored 0022 → 0027)
+//	wisp_comments.external_ref present       (fork ignored 0022 → 0034)
 //
 // Main-chain rows are committed; the ignored chain and every dolt-ignored
 // table live only in the working set, as on a real clone.
@@ -298,24 +298,126 @@ func buildPreUpmergeStore(t *testing.T, ctx context.Context, db DBConn) {
 	}
 }
 
-// buildMergedStore is the shape every citadel store has had since 2026-08-17
-// and the one the 2026-08-31 roll moved: main through 0073 via the merged
-// lineage (0056-0065 present), ignored 1-27.
-func buildMergedStore(t *testing.T, ctx context.Context, db DBConn) {
+// hash0066ForkEditedBytes is the content hash a fork build recorded as row 66
+// between 2026-08-30 and the v1.4.0 upmerge (migrationPriorContentHashes).
+const hash0066ForkEditedBytes = "4fcb31077205ecb9c6e6fa2890aa2b4cf9dabf96cd0498ecac1c7a6d97a651c7"
+
+// buildForkV73Store materializes the shape every store of this lineage has
+// had since the v1.3.1 fork build opened it, the shape the v1.4.0 upmerge
+// reconciles:
+//
+//	schema_migrations          1-66, 70-73   (MAX 73; 70-73 = the fork files now
+//	                                          embedded as 0075-0078, byte-identical;
+//	                                          row 66 recorded against the fork's
+//	                                          comment-edited bytes)
+//	ignored_schema_migrations  1-29          (25-27 = the fork files now embedded as
+//	                                          0032-0034; 28-29 = upstream's 0025/0026,
+//	                                          which that build shipped as 0028/0029)
+//	wisps.current_revision     absent        (upstream ignored 0027 never ran)
+//	wisp_id_tombstones         absent        (upstream ignored 0030 never ran)
+//
+// Main-chain rows are committed; the ignored chain and every dolt-ignored
+// table live only in the working set, as on a real clone.
+func buildForkV73Store(t *testing.T, ctx context.Context, db DBConn) {
 	t.Helper()
 	if _, err := seedDoltIgnorePatterns(ctx, db); err != nil {
 		t.Fatalf("seed dolt_ignore: %v", err)
 	}
-	runSourceTo(t, ctx, db, mainSource, 0)
-	commitAll(t, ctx, db, "fixture: merged main chain")
-	runSourceTo(t, ctx, db, ignoredSource, 27)
+	runSourceTo(t, ctx, db, mainSource, 66)
+	for _, v := range []int{70, 71, 72, 73} {
+		applyRecordedAs(t, ctx, db, mainSource, upmergeMainFiles[v], v)
+	}
+	if _, err := db.ExecContext(ctx,
+		"UPDATE schema_migrations SET content_hash = ? WHERE version = 66", hash0066ForkEditedBytes); err != nil {
+		t.Fatalf("record the fork-edited 0066 hash: %v", err)
+	}
+	commitAll(t, ctx, db, "fixture: fork v73 main chain (1-66, 70-73)")
+
+	buildForkNumberedIgnoredChain(t, ctx, db)
 	commitAll(t, ctx, db, "fixture: ignored chain side effects on committed tables")
-	requireVersions(t, "fixture ignored_schema_migrations",
-		cursorVersions(t, ctx, db, ignoredSource.cursorTable), versionRange(1, 27))
-	requireColumn(t, ctx, db, "leases", "granted_node", true)
+
+	requireVersions(t, "fixture schema_migrations",
+		cursorVersions(t, ctx, db, mainSource.cursorTable),
+		append(versionRange(1, 66), 70, 71, 72, 73))
+	requireForkNumberedIgnoredChain(t, ctx, db)
+	if dirty, err := dirtyTables(ctx, db, true); err != nil {
+		t.Fatalf("dirtyTables: %v", err)
+	} else if len(dirty) != 0 {
+		t.Fatalf("fixture left committable tables dirty: %v", sortedDirtyTableNames(dirty))
+	}
 }
 
-// TestForkReconcile_PreUpmergeStore_MigratesOnSQLServer is boomtown's 9/11
+// buildForkNumberedIgnoredChain runs upstream's ignored 0001-0024 and then
+// records the fork build's 25-29 under the numbers that build used.
+func buildForkNumberedIgnoredChain(t *testing.T, ctx context.Context, db DBConn) {
+	t.Helper()
+	runSourceTo(t, ctx, db, ignoredSource, 24)
+	for _, v := range []int{25, 26, 27, 28, 29} {
+		applyRecordedAs(t, ctx, db, ignoredSource, v14UpmergeIgnoredFiles[v], v)
+	}
+}
+
+func requireForkNumberedIgnoredChain(t *testing.T, ctx context.Context, db DBConn) {
+	t.Helper()
+	requireVersions(t, "fixture ignored_schema_migrations",
+		cursorVersions(t, ctx, db, ignoredSource.cursorTable), versionRange(1, 29))
+	requireColumn(t, ctx, db, "leases", "granted_node", true)
+	requireColumn(t, ctx, db, "wisp_comments", "external_ref", true)
+	requireColumn(t, ctx, db, "wisps", "current_revision", false)
+	if present, err := tableExists(ctx, db, "wisp_id_tombstones"); err != nil || present {
+		t.Fatalf("fixture wisp_id_tombstones present = %t, %v; want absent (upstream ignored 0030 has not run)", present, err)
+	}
+}
+
+// buildPulledMainStore is a clone that pulled a main chain another clone had
+// already migrated. It starts as the fork v73 store (the clone's own state,
+// ignored chain included); then the replicated plane arrives complete (rows
+// 1-78 and the replicated tables' DDL), which this fixture gets by running
+// the main reconcile and the main series in place. A pull carries the
+// replicated plane only, so what those in-place main migrations did to the
+// clone's own dolt-ignored tables (the three wisps columns of main 0067,
+// 0070 and 0073, and 0074's wisp_id_tombstones) is taken out again: on the
+// pulling clone those are the ignored chain's to add.
+func buildPulledMainStore(t *testing.T, ctx context.Context, db DBConn) {
+	t.Helper()
+	buildForkV73Store(t, ctx, db)
+	if changed, err := applyPlanned(ctx, db, planV14UpmergeMainCursor); err != nil || !changed {
+		t.Fatalf("reconcile fixture main cursor = %t, %v; want rewrite", changed, err)
+	}
+	if _, err := runMigrations(ctx, db, mainSource, 66, 0, false); err != nil {
+		t.Fatalf("complete fixture main migrations: %v", err)
+	}
+	if present, err := indexExists(ctx, db, "wisps", "uk_wisps_arrival_seq"); err != nil {
+		t.Fatalf("probing uk_wisps_arrival_seq: %v", err)
+	} else if present {
+		if _, err := db.ExecContext(ctx, "DROP INDEX uk_wisps_arrival_seq ON wisps"); err != nil {
+			t.Fatalf("drop uk_wisps_arrival_seq: %v", err)
+		}
+	}
+	for _, column := range []string{"arrival_seq", "participation_generation", "current_revision"} {
+		if _, err := db.ExecContext(ctx, "ALTER TABLE wisps DROP COLUMN "+column); err != nil {
+			t.Fatalf("take wisps.%s out again: %v", column, err)
+		}
+	}
+	if _, err := db.ExecContext(ctx, "DROP TABLE wisp_id_tombstones"); err != nil {
+		t.Fatalf("take wisp_id_tombstones out again: %v", err)
+	}
+	commitAll(t, ctx, db, "fixture: migrated main chain, as pulled")
+	requireVersions(t, "fixture schema_migrations",
+		cursorVersions(t, ctx, db, mainSource.cursorTable), embeddedVersions(mainSource))
+	requireForkNumberedIgnoredChain(t, ctx, db)
+}
+
+func headHash(t *testing.T, ctx context.Context, db DBConn) string {
+	t.Helper()
+	var hash string
+	if err := db.QueryRowContext(ctx, "SELECT HASHOF('HEAD')").Scan(&hash); err != nil {
+		t.Fatalf("reading HEAD: %v", err)
+	}
+	return hash
+}
+
+// TestForkReconcile_PreUpmergeStore_MigratesOnSQLServer is the 2026-09-11
 // refusal, reproduced and fixed. On the base the pass refused with
 // "ignored_schema_migrations has pre-upmerge row 22 without row 14 but
 // MAX(version)=0": the ignored MAX read 22 on the wire inside the very same
@@ -350,12 +452,12 @@ func TestForkReconcile_PreUpmergeStore_MigratesOnSQLServer(t *testing.T) {
 		t.Fatalf("MigrateUp on the pre-upmerge shape: %v", err)
 	}
 	if applied == 0 {
-		t.Fatal("MigrateUp applied 0 main migrations, want upstream 0056-0065 and the re-recorded 0070-0073")
+		t.Fatal("MigrateUp applied 0 main migrations, want upstream 0056-0074 and the fork's files re-recorded at 0075-0078")
 	}
 
-	// Every embedded main migration is now recorded: upstream 0056-0066
-	// applied for real once the cursor dropped to 55, and the fork's 0070-0073
-	// re-ran as guarded no-ops and were re-recorded.
+	// Every embedded main migration is now recorded: upstream 0056-0074
+	// applied for real once the cursor dropped to 55, and the fork's files
+	// re-ran as guarded no-ops and were re-recorded at 0075-0078.
 	requireVersions(t, "post-pass schema_migrations",
 		cursorVersions(t, ctx, conn, mainSource.cursorTable), embeddedVersions(mainSource))
 	requireVersions(t, "post-pass ignored_schema_migrations",
@@ -396,7 +498,7 @@ func TestForkReconcile_MissingMainEffectOnSQLServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Dropping the column also removes its index; doctor now reports both.
-	if report.Status != ForkLineageInconsistent || len(report.Problems) != 2 || report.Problems[0] != want || report.Problems[1] != "index comments.idx_comments_external_ref (fork 0072)" {
+	if report.Status != ForkLineageInconsistent || len(report.Problems) != 2 || report.Problems[0] != want || report.Problems[1] != "index comments.idx_comments_external_ref (fork add_comment_external_ref)" {
 		t.Errorf("lineage with missing main effect = %+v; want inconsistent with %q", report, want)
 	}
 	if _, err := MigrateUp(ctx, conn); !errors.Is(err, errRefusedRewrite) || !strings.Contains(err.Error(), want) {
@@ -430,8 +532,8 @@ func TestForkReconcile_PreUpmergeMissingUpstreamIndexOnSQLServer(t *testing.T) {
 
 // TestForkReconcile_RefusalLeavesWorkingSetAsFoundOnSQLServer pins scope
 // item 3 of gp-w0nu. The fixture is the pre-upmerge shape with the fork
-// column wisp_comments.external_ref removed — boomtown's `cp -a` copy really
-// lacked it, and the reconciler must still refuse that store. Before the fix
+// column wisp_comments.external_ref removed — the `cp -a` copy of that day
+// really lacked it, and the reconciler must still refuse that store. Before the fix
 // the upmerge main DELETE (rows 70-73) had already landed in the working set
 // when the ignored chain refused, and the dolt_ignore seed rows sat beside it
 // uncommitted: dolt_status read "schema_migrations: modified, dolt_ignore:
@@ -455,7 +557,7 @@ func TestForkReconcile_RefusalLeavesWorkingSetAsFoundOnSQLServer(t *testing.T) {
 	}
 	// Give the dolt_ignore seed real work, so the test proves the seed is
 	// committed before the reconciler can refuse (it was the second table
-	// boomtown found dirty).
+	// found dirty that day).
 	if _, err := conn.ExecContext(ctx, "DELETE FROM dolt_ignore WHERE pattern = 'bd_events_journal'"); err != nil {
 		t.Fatalf("unseed dolt_ignore: %v", err)
 	}
@@ -522,36 +624,223 @@ func TestForkReconcile_RefusalLeavesWorkingSetAsFoundOnSQLServer(t *testing.T) {
 	}
 }
 
-// TestForkReconcile_MergedStore_MovesIgnoredCursorOnSQLServer is citadel's
-// 2026-08-31 result, kept: a store already on the merged lineage (main 73
-// with 0056-0065, ignored 1-27) must have nothing to reconcile and simply
-// apply ignored 0028-0029, main untouched.
-func TestForkReconcile_MergedStore_MovesIgnoredCursorOnSQLServer(t *testing.T) {
+// TestForkReconcile_ForkV73Store_MigratesOnSQLServer is the v1.4.0 upmerge on
+// the store every clone of this lineage holds: main 73 by the fork's own
+// 0070-0073, ignored 29 by the fork build's numbering. By MAX alone such a
+// store would skip upstream's main 0067-0073 and ignored 0027-0029. One pass
+// rewrites both cursors, applies upstream's migrations for real, re-records
+// the fork's files at 0075-0078 / 0032-0034, and keeps what the fork's tables
+// held. A second pass finds nothing to do and leaves HEAD where it was.
+func TestForkReconcile_ForkV73Store_MigratesOnSQLServer(t *testing.T) {
 	port := startScratchDoltServer(t)
 	ctx := context.Background()
-	db := openScratchDatabase(t, ctx, port, "merged")
+	db := openScratchDatabase(t, ctx, port, "forkv73")
 	conn := pinConn(t, ctx, db)
-	buildMergedStore(t, ctx, conn)
+	buildForkV73Store(t, ctx, conn)
 
-	mainBefore := cursorVersions(t, ctx, conn, mainSource.cursorTable)
+	// What the fork's own tables hold must survive the pass: the re-run of
+	// their creating files is CREATE TABLE IF NOT EXISTS / guarded ALTERs.
+	for _, seed := range []string{
+		"INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, status, priority, issue_type) VALUES ('fx-1', 'fixture', '', '', '', '', 'open', 2, 'task')",
+		"INSERT INTO attachments (id, issue_id, external_ref, filename, url) VALUES ('att-keep', 'fx-1', 'ext-1', 'keep.txt', 'https://example.invalid/keep.txt')",
+		"INSERT INTO linear_label_snapshots (issue_id, label_id, label_name, synced_at) VALUES ('fx-1', 'label-keep', 'Keep this label', '2026-01-02 03:04:05')",
+		"INSERT INTO linear_project_snapshots (issue_id, project_id, name, synced_at) VALUES ('fx-1', 'project-keep', 'Keep this snapshot', '2026-01-02 03:04:05')",
+	} {
+		if _, err := conn.ExecContext(ctx, seed); err != nil {
+			t.Fatalf("seed fork table: %v\n%s", err, seed)
+		}
+	}
+	commitAll(t, ctx, conn, "fixture: rows in the fork's tables")
+
+	report, err := VerifyForkLineageState(ctx, conn)
+	if err != nil || report.Status != ForkLineagePreMerge || fmt.Sprint(report.PreMergeSchemes) != fmt.Sprint([]string{v14UpmergeScheme}) {
+		t.Fatalf("lineage before MigrateUp = %+v, %v; want pre-merge under the %s scheme alone", report, err, v14UpmergeScheme)
+	}
 	rewrites, err := planForkLineageRewrites(ctx, conn)
 	if err != nil {
-		t.Fatalf("planForkLineageRewrites on the merged shape: %v", err)
+		t.Fatalf("planForkLineageRewrites on the fork v73 shape: %v", err)
 	}
-	if len(rewrites) != 0 {
-		t.Fatalf("planned %d cursor rewrites on the merged shape, want 0", len(rewrites))
+	if len(rewrites) != 2 ||
+		rewrites[0].table != mainSource.cursorTable || rewrites[0].lo != 70 || rewrites[0].hi != 73 ||
+		rewrites[1].table != ignoredSource.cursorTable || rewrites[1].lo != 25 || rewrites[1].hi != 29 {
+		t.Fatalf("planned rewrites = %+v; want main 70-73, then ignored 25-29", rewrites)
+	}
+	// By MAX alone only 74-78 would read as pending; the projection the
+	// migrate gates count from says 67-78.
+	pending, err := PendingVersions(ctx, conn)
+	if err != nil {
+		t.Fatalf("PendingVersions: %v", err)
+	}
+	requireVersions(t, "pending main migrations before the pass", pending, versionRange(67, 78))
+
+	applied, err := MigrateUp(ctx, conn)
+	if err != nil {
+		t.Fatalf("MigrateUp on the fork v73 shape: %v", err)
+	}
+	if applied == 0 {
+		t.Fatal("MigrateUp applied 0 main migrations, want upstream 0067-0074 and the fork's files re-recorded at 0075-0078")
 	}
 
-	if _, err := MigrateUp(ctx, conn); err != nil {
-		t.Fatalf("MigrateUp on the merged shape: %v", err)
-	}
-	requireVersions(t, "post-pass schema_migrations", cursorVersions(t, ctx, conn, mainSource.cursorTable), mainBefore)
+	requireVersions(t, "post-pass schema_migrations",
+		cursorVersions(t, ctx, conn, mainSource.cursorTable), embeddedVersions(mainSource))
 	requireVersions(t, "post-pass ignored_schema_migrations",
 		cursorVersions(t, ctx, conn, ignoredSource.cursorTable), embeddedVersions(ignoredSource))
+	// Upstream's same-numbered migrations ran for real...
+	requireColumn(t, ctx, conn, "issues", "participation_generation", true)
+	requireColumn(t, ctx, conn, "issues", "arrival_seq", true)
+	requireColumn(t, ctx, conn, "wisps", "current_revision", true)
+	requireColumn(t, ctx, conn, "wisps", "participation_generation", true)
+	requireColumn(t, ctx, conn, "wisps", "arrival_seq", true)
+	for _, table := range []string{"issue_versions", "epoch_minted_addresses", "id_tombstones", "wisp_id_tombstones"} {
+		if present, err := tableExists(ctx, conn, table); err != nil || !present {
+			t.Fatalf("table %s present = %t, %v; want it created by upstream's migrations", table, present, err)
+		}
+	}
+	// ...the rows recorded under the old numbers now carry upstream's
+	// content hashes and the fork's files theirs...
+	for version, file := range map[int]string{
+		72: "0072_add_epoch_minted_addresses.up.sql",
+		77: upmergeMainFiles[72],
+	} {
+		var recorded string
+		if err := conn.QueryRowContext(ctx,
+			"SELECT content_hash FROM schema_migrations WHERE version = ?", version).Scan(&recorded); err != nil {
+			t.Fatalf("reading row %d: %v", version, err)
+		}
+		if want := forkFileHash(t, mainSource, file); recorded != want {
+			t.Fatalf("row %d records %s, want the bytes of %s (%s)", version, recorded, file, want)
+		}
+	}
+	// ...and the fork's schema and its rows are as they were.
+	requireColumn(t, ctx, conn, "comments", "external_ref", true)
+	requireColumn(t, ctx, conn, "wisp_comments", "external_ref", true)
+	for _, q := range []string{
+		"SELECT COUNT(*) FROM attachments WHERE id = 'att-keep' AND filename = 'keep.txt'",
+		"SELECT COUNT(*) FROM linear_label_snapshots WHERE issue_id = 'fx-1' AND label_name = 'Keep this label'",
+		"SELECT COUNT(*) FROM linear_project_snapshots WHERE issue_id = 'fx-1' AND name = 'Keep this snapshot'",
+	} {
+		var n int
+		if err := conn.QueryRowContext(ctx, q).Scan(&n); err != nil || n != 1 {
+			t.Fatalf("%s = %d, %v; want the seeded row kept", q, n, err)
+		}
+	}
+	if report, err := VerifyForkLineageState(ctx, conn); err != nil || report.Status != ForkLineageReconciled {
+		t.Fatalf("lineage after MigrateUp = %+v, %v; want reconciled", report, err)
+	}
 	if dirty, err := dirtyTables(ctx, conn, true); err != nil {
 		t.Fatalf("dirtyTables: %v", err)
 	} else if len(dirty) != 0 {
 		t.Fatalf("pass left committable tables dirty: %v", sortedDirtyTableNames(dirty))
+	}
+
+	// A fresh session agrees: the rewrite and the pass are committed, not a
+	// working-set illusion of the pinned session.
+	fresh := pinConn(t, ctx, db)
+	requireVersions(t, "fresh-session schema_migrations AS OF HEAD",
+		cursorVersions(t, ctx, fresh, mainSource.cursorTable+" AS OF 'HEAD'"), embeddedVersions(mainSource))
+
+	// A store already at the new numbers is left alone: nothing planned,
+	// nothing applied, no commit minted.
+	headBefore := headHash(t, ctx, conn)
+	if rewrites, err := planForkLineageRewrites(ctx, conn); err != nil || len(rewrites) != 0 {
+		t.Fatalf("second plan = %+v, %v; want nothing to rewrite on a reconciled store", rewrites, err)
+	}
+	if applied, err := MigrateUp(ctx, conn); err != nil || applied != 0 {
+		t.Fatalf("second MigrateUp = %d, %v; want nothing applied", applied, err)
+	}
+	if headAfter := headHash(t, ctx, conn); headAfter != headBefore {
+		t.Fatalf("second MigrateUp moved HEAD from %s to %s; want a reconciled store left alone", headBefore, headAfter)
+	}
+	requireVersions(t, "schema_migrations after the second pass",
+		cursorVersions(t, ctx, conn, mainSource.cursorTable), embeddedVersions(mainSource))
+	requireVersions(t, "ignored_schema_migrations after the second pass",
+		cursorVersions(t, ctx, conn, ignoredSource.cursorTable), embeddedVersions(ignoredSource))
+}
+
+// TestForkReconcile_PulledMainStore_MovesIgnoredCursorOnSQLServer is the
+// clone that pulled a main chain another clone had already migrated. Its
+// main cursor shows no fingerprint (rows 1-78), and its own clone-local
+// ignored chain is still the fork build's numbering, with a cursor at 29
+// that would skip upstream's ignored 0027-0029. The ignored chain is
+// reconciled alone and main is left untouched.
+func TestForkReconcile_PulledMainStore_MovesIgnoredCursorOnSQLServer(t *testing.T) {
+	port := startScratchDoltServer(t)
+	ctx := context.Background()
+	db := openScratchDatabase(t, ctx, port, "pulledmain")
+	conn := pinConn(t, ctx, db)
+	buildPulledMainStore(t, ctx, conn)
+
+	report, err := VerifyForkLineageState(ctx, conn)
+	if err != nil || report.Status != ForkLineagePreMerge || fmt.Sprint(report.PreMergeSchemes) != fmt.Sprint([]string{v14UpmergeScheme}) {
+		t.Fatalf("lineage before MigrateUp = %+v, %v; want pre-merge under the %s scheme alone", report, err, v14UpmergeScheme)
+	}
+	mainBefore := cursorVersions(t, ctx, conn, mainSource.cursorTable)
+	rewrites, err := planForkLineageRewrites(ctx, conn)
+	if err != nil {
+		t.Fatalf("planForkLineageRewrites on the pulled-main shape: %v", err)
+	}
+	if len(rewrites) != 1 || rewrites[0].table != ignoredSource.cursorTable || rewrites[0].lo != 25 || rewrites[0].hi != 29 {
+		t.Fatalf("planned rewrites = %+v; want the ignored chain 25-29 alone", rewrites)
+	}
+
+	if _, err := MigrateUp(ctx, conn); err != nil {
+		t.Fatalf("MigrateUp on the pulled-main shape: %v", err)
+	}
+	requireVersions(t, "post-pass schema_migrations", cursorVersions(t, ctx, conn, mainSource.cursorTable), mainBefore)
+	requireVersions(t, "post-pass ignored_schema_migrations",
+		cursorVersions(t, ctx, conn, ignoredSource.cursorTable), embeddedVersions(ignoredSource))
+	requireColumn(t, ctx, conn, "wisps", "current_revision", true)
+	requireColumn(t, ctx, conn, "wisps", "participation_generation", true)
+	requireColumn(t, ctx, conn, "wisps", "arrival_seq", true)
+	requireColumn(t, ctx, conn, "wisp_comments", "external_ref", true)
+	if report, err := VerifyForkLineageState(ctx, conn); err != nil || report.Status != ForkLineageReconciled {
+		t.Fatalf("lineage after MigrateUp = %+v, %v; want reconciled", report, err)
+	}
+	if dirty, err := dirtyTables(ctx, conn, true); err != nil {
+		t.Fatalf("dirtyTables: %v", err)
+	} else if len(dirty) != 0 {
+		t.Fatalf("pass left committable tables dirty: %v", sortedDirtyTableNames(dirty))
+	}
+}
+
+// TestForkReconcile_ForkV73MissingMainEffectOnSQLServer: a fork v73 store
+// whose recorded fork DDL is missing is refused before any write, like the
+// 2026-08 shape, and the doctor's reading says why. The scratch store's
+// attachments table is removed to model the loss.
+func TestForkReconcile_ForkV73MissingMainEffectOnSQLServer(t *testing.T) {
+	port := startScratchDoltServer(t)
+	ctx := context.Background()
+	db := openScratchDatabase(t, ctx, port, "forkv73_missing_main_effect")
+	conn := pinConn(t, ctx, db)
+	buildForkV73Store(t, ctx, conn)
+	if _, err := conn.ExecContext(ctx, "DROP TABLE attachments"); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, ctx, conn, "fixture: the fork's attachments table lost")
+	mainBefore := cursorVersions(t, ctx, conn, mainSource.cursorTable)
+	ignoredBefore := cursorVersions(t, ctx, conn, ignoredSource.cursorTable)
+	statusBefore := doltStatusRows(t, ctx, conn)
+	headBefore := headHash(t, ctx, conn)
+
+	want := "schema_migrations records fork migrations 70-73 but table attachments (fork 0073) is missing; schema does not match the recorded cursor"
+	report, err := VerifyForkLineageState(ctx, conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.Status != ForkLineageInconsistent || len(report.Problems) != 1 || report.Problems[0] != want {
+		t.Fatalf("lineage with the fork table missing = %+v; want inconsistent with %q", report, want)
+	}
+	if _, err := MigrateUp(ctx, conn); !errors.Is(err, errRefusedRewrite) || !strings.Contains(err.Error(), want) ||
+		!strings.Contains(err.Error(), "working set was left as found") {
+		t.Fatalf("MigrateUp = %v; want the missing-effect refusal wrapping errRefusedRewrite, with the working set left as found", err)
+	}
+	requireVersions(t, "post-refusal schema_migrations", cursorVersions(t, ctx, conn, mainSource.cursorTable), mainBefore)
+	requireVersions(t, "post-refusal ignored_schema_migrations", cursorVersions(t, ctx, conn, ignoredSource.cursorTable), ignoredBefore)
+	if got := doltStatusRows(t, ctx, conn); fmt.Sprint(got) != fmt.Sprint(statusBefore) {
+		t.Fatalf("dolt_status after the refusal = %v, want exactly as found %v", got, statusBefore)
+	}
+	if headAfter := headHash(t, ctx, conn); headAfter != headBefore {
+		t.Fatalf("refused MigrateUp moved HEAD from %s to %s", headBefore, headAfter)
 	}
 }
 
@@ -566,7 +855,7 @@ func TestForkReconcile_MixedChainMissingMainEffectOnSQLServer(t *testing.T) {
 	if changed, err := applyPlanned(ctx, conn, planUpmergeMainCursor); err != nil || !changed {
 		t.Fatalf("reconcile fixture main cursor = %t, %v; want rewrite", changed, err)
 	}
-	if _, err := runMigrations(ctx, conn, mainSource, 55, 73, false); err != nil {
+	if _, err := runMigrations(ctx, conn, mainSource, 55, 0, false); err != nil {
 		t.Fatalf("complete fixture main migrations: %v", err)
 	}
 	commitAll(t, ctx, conn, "fixture: main reconciled with ignored still pre-upmerge")
@@ -584,7 +873,7 @@ func TestForkReconcile_MixedChainMissingMainEffectOnSQLServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Status != ForkLineageInconsistent || !strings.Contains(strings.Join(report.Problems, "; "), "column comments.external_ref (fork 0072)") {
+	if report.Status != ForkLineageInconsistent || !strings.Contains(strings.Join(report.Problems, "; "), "column comments.external_ref (fork 0077)") {
 		t.Fatalf("mixed lineage with missing main effect = %+v; want inconsistent naming comments.external_ref", report)
 	}
 	if len(report.PreMergeSchemes) != 1 || report.PreMergeSchemes[0] != "2026-08 upmerge" {

@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"strings"
@@ -75,6 +76,24 @@ func TestSchemaMigrateReportsDeferredCursorRestoration(t *testing.T) {
 	if err := cleanup(); err != nil {
 		t.Fatal(err)
 	}
+
+	// The migration consent gate reads before the deferral can be reached:
+	// with a main migration pending and no consent, the open is refused for
+	// consent and writes nothing (the checks at the end of this test hold the
+	// fixture to that).
+	unconsented, err := embeddeddolt.Open(ctx, beadsDir, "deferred_cursor", "")
+	var consentErr *schema.MigrateConsentError
+	if err == nil {
+		_ = unconsented.Close()
+		t.Error("open without migration consent succeeded")
+	} else if !errors.As(err, &consentErr) {
+		t.Errorf("open without migration consent: want the consent refusal, got %v", err)
+	}
+
+	// Everything below is what `bd migrate schema` meets: its pre-run records
+	// the consent before the store opens (isMigrateConsentCommand).
+	schema.SetLocalMigrateConsent(true)
+	t.Cleanup(func() { schema.SetLocalMigrateConsent(false) })
 
 	strict, err := embeddeddolt.Open(ctx, beadsDir, "deferred_cursor", "")
 	if err == nil {
