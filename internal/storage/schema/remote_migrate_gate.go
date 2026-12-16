@@ -1042,6 +1042,13 @@ func checkRemoteMigrateGateMode(ctx context.Context, db DBConn, remoteName strin
 			// the schema for every co-resident client. The adopt-ff refusal
 			// directive below is still accurate and still offered.
 			if !shared && atLatest && canAutoFastForward(adopt) {
+				// Fork patch: the fast-forward is this clone's one-way
+				// schema migration, so it needs the migration consent
+				// (or the command to be the pull itself) before any
+				// write. See fast_forward_consent.go.
+				if err := fastForwardConsent(adopt, current, len(pending)); err != nil {
+					return err
+				}
 				// attemptFastForward re-verifies the ancestry/clean/
 				// remoteMax-at-latest preconditions in this SAME db session
 				// immediately before the write (TOCTOU guard) and performs

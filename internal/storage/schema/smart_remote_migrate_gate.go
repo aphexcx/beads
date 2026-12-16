@@ -203,6 +203,15 @@ type FastForwardAdopter struct {
 	// invoking FastForward and falls back to the destructive smartAdopt
 	// directive instead of attempting (and failing) the write.
 	ReadOnly bool
+	// RemoteSync marks an open made by the remote-sync command itself
+	// (`bd dolt pull`: embeddeddolt's openRemoteSync, server mode's
+	// Config.RemoteSyncOpen). Fork patch: the automatic fast-forward moves
+	// this clone's schema one way, so every other command needs the
+	// migration consent before it runs; the pull is the operator asking for
+	// the remote's state and needs no second consent. Unset (false) is the
+	// safe default: an injection site that never sets it asks first. See
+	// fast_forward_consent.go.
+	RemoteSync bool
 }
 
 // routeAdoptFastForward reports whether a remote-ahead, no-skew case

@@ -12,6 +12,7 @@ go_library(
         "dep_id_backfill.go",
         "dirty_tables_error.go",
         "events_preflip_seed.go",
+        "fast_forward_consent.go",
         "fork_reconcile.go",
         "ignored_cursor_untrack.go",
         "lock.go",

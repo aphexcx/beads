@@ -753,8 +753,23 @@ func (s *EmbeddedDoltStore) initSchema(ctx context.Context) error {
 		// server mode's cfg.ReadOnly is (dolt/store.go initSchema). If that
 		// ever changes — e.g. initSchema starts running on a store that can
 		// report readOnly true — wire it here too.
+
+		// Fork patch: only the pull's own open (`bd dolt pull`) may run the
+		// fast-forward without the migration consent; every other intent is
+		// asked first (schema/fast_forward_consent.go).
+		RemoteSync: s.intent == openRemoteSync,
 	}
 	if err := schema.CheckRemoteMigrateGateWithAdopt(ctx, conn, adopt); err != nil {
+		// Fork patch: the gate itself now returns the migration-consent
+		// refusal when a fast-forward to a migrated remote would need
+		// consent. It refused before any write, exactly as MigrateUp does
+		// below, so the working-set-reconcile commands keep the same
+		// exception here: warn and commit at the current schema.
+		var gateConsentErr *schema.MigrateConsentError
+		if s.toleratesConsentRefusal() && errors.As(err, &gateConsentErr) {
+			fmt.Fprint(os.Stderr, gateConsentErr.WorkingSetWarning())
+			return nil
+		}
 		var gateErr *schema.RemoteMigrateGateError
 		if errors.As(err, &gateErr) && s.toleratesGateRefusal(gateErr) {
 			// The gate exists to stop in-place migration on a remote-backed,

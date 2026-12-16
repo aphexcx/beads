@@ -64,13 +64,15 @@ func TestSmartGateFastForwardNeedsMigrateConsent(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		consent func(t *testing.T)
+		pull    bool
 	}{
-		{"bd migrate schema: its recorded consent lets the fast-forward run", func(t *testing.T) {
+		{name: "bd migrate schema: its recorded consent lets the fast-forward run", consent: func(t *testing.T) {
 			SetLocalMigrateConsent(true)
 		}},
-		{"BD_ALLOW_MIGRATE=1 lets the fast-forward run", func(t *testing.T) {
+		{name: "BD_ALLOW_MIGRATE=1 lets the fast-forward run", consent: func(t *testing.T) {
 			t.Setenv(AllowMigrateEnv, "1")
 		}},
+		{name: "bd dolt pull: the pull's own open fast-forwards with no other consent", consent: func(t *testing.T) {}, pull: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			resetConsentState(t)
@@ -82,7 +84,9 @@ func TestSmartGateFastForwardNeedsMigrateConsent(t *testing.T) {
 			expectRemoteMaxReread(mock, "", remote)
 
 			fa := &fakeAdopter{ancestorResult: true, cleanResult: true, withFastForward: true}
-			if err := CheckRemoteMigrateGateForRemoteWithRemoteCheckAndAdopt(context.Background(), db, "", nil, fa.adopter()); err != nil {
+			adopt := fa.adopter()
+			adopt.RemoteSync = tc.pull
+			if err := CheckRemoteMigrateGateForRemoteWithRemoteCheckAndAdopt(context.Background(), db, "", nil, adopt); err != nil {
 				t.Fatalf("gate = %v, want nil: with consent the remote's migrated schema is adopted", err)
 			}
 			if fa.ffCalls != 1 {
@@ -109,8 +113,12 @@ func TestSmartGateFastForwardNeedsMigrateConsent(t *testing.T) {
 			defer db.Close()
 			expectFastForwardable(mock)
 
+			// Not even for the pull: the shared arm is decided before the
+			// fast-forward's consent is looked at.
 			fa := &fakeAdopter{ancestorResult: true, cleanResult: true, withFastForward: true}
-			err := checkRemoteMigrateGate(context.Background(), db, "", nil, fa.adopter(), true)
+			adopt := fa.adopter()
+			adopt.RemoteSync = true
+			err := checkRemoteMigrateGate(context.Background(), db, "", nil, adopt, true)
 			var gateErr *RemoteMigrateGateError
 			if !errors.As(err, &gateErr) {
 				t.Fatalf("gate error = %T (%v), want *RemoteMigrateGateError", err, err)

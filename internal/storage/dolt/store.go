@@ -3789,6 +3789,13 @@ func (s *DoltStore) initSchema(ctx context.Context, bootstrapHeal *schema.FreshB
 		// invariant (ReadOnly means "cannot write here") does not silently
 		// depend on that external guard alone.
 		ReadOnly: s.readOnly,
+		// Fork patch: only the pull's own open (`bd dolt pull`) may run the
+		// fast-forward without the migration consent; every other open is
+		// asked first (schema/fast_forward_consent.go). A lenient open
+		// (`bd dolt commit`) that is refused for it continues at the
+		// current schema through warnLenientOpenRefusal, as it does for
+		// MigrateUp's own consent refusal.
+		RemoteSync: s.cfg != nil && s.cfg.RemoteSyncOpen,
 	}
 	// #5920: on a database served to OTHER workspaces' bd clients, migrating
 	// promotes the schema for all of them at once, so this open must not do it
