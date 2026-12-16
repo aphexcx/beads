@@ -287,6 +287,15 @@ func runLocalConsentGate(t *testing.T, cmdline string, consents bool) error {
 			mock.ExpectQuery(`SELECT COALESCE\(MAX\(version\), 0\) FROM schema_migrations`).
 				WillReturnRows(sqlmock.NewRows([]string{"version"}).AddRow(schema.LatestVersion() - 1))
 		}
+		// The refusal counts with the fork-aware projection
+		// (schema.PendingVersions), which at a cursor this high also asks for
+		// the fork lineage's fingerprint rows: 54, then 73 once for each of
+		// the two later reconcile schemes. This database shows none of them.
+		for _, version := range []int{54, 73, 73} {
+			mock.ExpectQuery(regexp.QuoteMeta("SELECT COUNT(*) FROM schema_migrations WHERE version = ?")).
+				WithArgs(version).
+				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+		}
 	}
 
 	_, gateErr := schema.MigrateUp(context.Background(), db)
