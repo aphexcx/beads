@@ -10,9 +10,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/steveyegge/beads/internal/storage/depid"
 	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
 	"github.com/steveyegge/beads/internal/storage/schema"
 )
@@ -295,19 +297,50 @@ func requireLineage(t *testing.T, ctx context.Context, f v14Fixture, want schema
 // TestV14UpmergeReconciliationEndToEnd: the fork's v73 store (ignored 29)
 // reaches this build's latest in one pass, with upstream's 0067-0074 and
 // ignored 0027-0031 applied for real and the fork's rows re-recorded at
-// their new numbers; rows written before the pass are still there; a second
-// pass does nothing.
+// their new numbers; rows written before the pass are still there, and one
+// logical dependency recorded twice converges on one row; a second pass does
+// nothing.
 func TestV14UpmergeReconciliationEndToEnd(t *testing.T) {
 	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
 		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt tests")
 	}
+	runPopulatedV14Reconciliation(t, 29)
+}
+
+// TestV14UpmergeReconciliationOlderForkIgnoredCursor: a store an older fork
+// build left with the ignored cursor at 27 (the fork's three files, before
+// upstream v1.3.1's 0025/0026 were carried as 28/29) reconciles the same way,
+// with the same rows in it. That store never ran the dependency re-key
+// marker (the fork's old row 29), so this is the upgrade on which the
+// duplicate-edge repair runs for the first time, over rows the fork's own
+// tables hold beside it.
+func TestV14UpmergeReconciliationOlderForkIgnoredCursor(t *testing.T) {
+	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
+		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt tests")
+	}
+	runPopulatedV14Reconciliation(t, 27)
+}
+
+// runPopulatedV14Reconciliation is the populated upgrade both tests above
+// run: the fork's v73 store with its clone-local cursor at ignoredThrough,
+// holding the rows a working store holds, is brought to latest in one pass.
+func runPopulatedV14Reconciliation(t *testing.T, ignoredThrough int) {
+	t.Helper()
 	ctx := context.Background()
-	f := openForkV73Fixture(t, ctx, 29)
+	f := openForkV73Fixture(t, ctx, ignoredThrough)
 
 	// Data the fork build wrote: an issue with a comment that carries the
 	// fork's own columns, an attachment row, a wisp with a comment.
 	f.exec(`INSERT INTO issues (id, title, description, design, acceptance_criteria, notes, status, priority, issue_type)
 		VALUES ('fx-1', 'kept', '', '', '', '', 'open', 2, 'task')`)
+	// One logical dependency recorded twice, once as an issue reference and
+	// once as an external reference, both under ids the old random scheme
+	// minted (legal: the unique keys are per typed column). The pass re-runs
+	// upstream's dependency re-key marker, which must merge the pair onto the
+	// one deterministic id instead of aborting on it.
+	seedIssue(t, ctx, f.conn, "fx-2")
+	seedDependency(t, ctx, f.conn, "fork-issue-edge", "fx-1", strptr("fx-2"), nil, nil)
+	seedDependency(t, ctx, f.conn, "fork-external-edge", "fx-1", nil, nil, strptr("fx-2"))
 	f.exec(`INSERT INTO comments (id, issue_id, author, text, external_ref, created_at, updated_at)
 		VALUES ('c-1', 'fx-1', 'a', 'kept comment', 'ext-1', '2026-01-02 03:04:05', '2026-01-02 03:04:05')`)
 	f.exec(`INSERT INTO wisps (id, title, description, design, acceptance_criteria, notes, status, priority, issue_type)
@@ -339,23 +372,17 @@ func TestV14UpmergeReconciliationEndToEnd(t *testing.T) {
 	assertScalar(t, ctx, f.conn, "SELECT COUNT(*) FROM linear_project_snapshots WHERE issue_id = 'fx-1' AND project_id = 'project-keep' AND name = 'kept project'", 1)
 	assertScalar(t, ctx, f.conn, "SELECT COUNT(*) FROM attachments WHERE id = 'att-1' AND issue_id = 'fx-1' AND filename = 'kept.txt'", 1)
 
-	assertSecondPassIsANoOp(t, ctx, f)
-}
+	// The duplicate edge converged: one row, on the deterministic id, in the
+	// typed column that wins (the issue reference), and the marker whose
+	// pending state forced the repair is recorded.
+	wantDeps := []depRow{{id: depid.New("fx-1", "fx-2"), issueID: "fx-1", dependsOnIssueID: "fx-2"}}
+	if got := readDeps(t, ctx, f.conn); !slices.Equal(got, wantDeps) {
+		t.Errorf("dependencies after the upgrade from ignored %d = %v, want %v", ignoredThrough, got, wantDeps)
+	}
+	if !ignoredVersionRecorded(t, ctx, f.conn, depRekeyMarkerVersion) {
+		t.Errorf("dependency re-key marker (ignored %d) not recorded after the upgrade from ignored %d", depRekeyMarkerVersion, ignoredThrough)
+	}
 
-// TestV14UpmergeReconciliationOlderForkIgnoredCursor: a store an older fork
-// build left with the ignored cursor at 27 (the fork's three files, before
-// upstream v1.3.1's 0025/0026 were carried as 28/29) reconciles the same way.
-func TestV14UpmergeReconciliationOlderForkIgnoredCursor(t *testing.T) {
-	if os.Getenv("BEADS_TEST_EMBEDDED_DOLT") != "1" {
-		t.Skip("set BEADS_TEST_EMBEDDED_DOLT=1 to run embedded dolt tests")
-	}
-	ctx := context.Background()
-	f := openForkV73Fixture(t, ctx, 27)
-	requireLineage(t, ctx, f, schema.ForkLineagePreMerge, "v1.4.0 upmerge")
-	if _, err := schema.MigrateUp(ctx, f.conn); err != nil {
-		t.Fatalf("MigrateUp: %v", err)
-	}
-	assertV14Reconciled(t, ctx, f)
 	assertSecondPassIsANoOp(t, ctx, f)
 }
 
