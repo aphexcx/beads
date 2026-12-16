@@ -189,7 +189,7 @@ func checkMigrateConsent(ctx context.Context, db DBConn) error {
 	if current == 0 {
 		return nil // fresh database — creating it is consent for its schema
 	}
-	pending, err := mainSource.pendingVersions(ctx, db)
+	pending, err := consentPendingVersions(ctx, db)
 	if err != nil {
 		return fmt.Errorf("migrate consent: read pending versions: %w", err)
 	}

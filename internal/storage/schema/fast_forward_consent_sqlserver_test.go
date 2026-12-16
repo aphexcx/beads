@@ -308,3 +308,39 @@ func TestForkV73MigrateConsentCountsWhatThePassApplies(t *testing.T) {
 		t.Errorf("remote gate counts %d pending migration(s), want %d", gateErr.Pending, len(pending))
 	}
 }
+
+// TestForkV73RefusedCursorStillGetsTheConsentRefusal: a fork v73 store whose
+// cursor the reconcile would refuse (a fork table its rows 70-73 record is
+// gone) has no projection to count from. With no consent it must still get
+// the consent refusal, with nothing written, as it did before the count
+// became fork-aware: `bd dolt commit` continues past that refusal and not
+// past any other. The diagnosis belongs to the consented pass, which refuses
+// before any write (TestForkReconcile_ForkV73MissingMainEffectOnSQLServer).
+func TestForkV73RefusedCursorStillGetsTheConsentRefusal(t *testing.T) {
+	ctx := context.Background()
+	port := startScratchDoltServer(t)
+	conn := pinConn(t, ctx, openScratchDatabase(t, ctx, port, "forkv73_refused_cursor"))
+	buildForkV73Store(t, ctx, conn)
+	if _, err := conn.ExecContext(ctx, "DROP TABLE attachments"); err != nil {
+		t.Fatal(err)
+	}
+	commitAll(t, ctx, conn, "fixture: the fork's attachments table lost")
+	if _, err := PendingVersions(ctx, conn); !errors.Is(err, errRefusedRewrite) {
+		t.Fatalf("PendingVersions = %v; want the fixture to be a cursor the reconcile refuses", err)
+	}
+
+	resetConsentState(t)
+	before := readForkV73CloneState(t, ctx, conn)
+	_, err := MigrateUp(ctx, conn)
+	var consentErr *MigrateConsentError
+	if !errors.As(err, &consentErr) {
+		t.Fatalf("MigrateUp with no consent = %T (%v), want *MigrateConsentError", err, err)
+	}
+	// Counted from the cursor: 74-78.
+	if consentErr.CurrentVersion != 73 || consentErr.Pending != LatestVersion()-73 {
+		t.Errorf("refusal = v%d, %d pending; want v73, %d pending", consentErr.CurrentVersion, consentErr.Pending, LatestVersion()-73)
+	}
+	if after := readForkV73CloneState(t, ctx, conn); after.String() != before.String() {
+		t.Errorf("the refused pass wrote to the store:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}

@@ -1124,11 +1124,16 @@ func TestMigrateUpWithLockFreshBootstrapHealCapabilityIsOneShot(t *testing.T) {
 
 // expectMigrateConsentReads mocks checkMigrateConsent's reads when no consent
 // is held: the main cursor once for the fresh-database exemption, and again
-// for the pending count.
+// for the pending count. The count is the fork-aware projection
+// (consentPendingVersions), so a cursor at or above the fork's old range is
+// also asked for the fork fingerprints; this cursor shows none.
 func expectMigrateConsentReads(mock sqlmock.Sqlmock, cursor int) {
 	for range 2 {
 		expectCursorProbe(mock, "schema_migrations", true)
 		expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", cursor)
+	}
+	if cursor >= forkPreMergeMainMax {
+		expectNoForkCursorPlan(mock)
 	}
 }
 

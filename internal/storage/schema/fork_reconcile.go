@@ -1511,6 +1511,28 @@ func tableExists(ctx context.Context, db DBConn, table string) (bool, error) {
 	return count > 0, nil
 }
 
+// consentPendingVersions is the pending list the migration-consent refusal
+// counts (checkMigrateConsent): PendingVersions, the fork-aware projection
+// the remote-migrate gate counts with, so both tell the operator how many
+// migrations the pass will really apply. On a store of this lineage at 73
+// that is the twelve migrations 67-78 (the reconcile takes rows 70-73 back
+// out first), not the five a count from MAX(version) gives.
+//
+// A fork-numbered cursor the reconcile would refuse (errRefusedRewrite: its
+// recorded rows and the schema disagree) has no projection. The consent check
+// is not where that is reported. Without consent such a store still gets the
+// consent refusal, counted from the cursor as it was before this function
+// existed, so the working-set-reconcile commands keep their way past it; with
+// consent the pass itself refuses, with the full diagnosis and before any
+// write.
+func consentPendingVersions(ctx context.Context, db DBConn) ([]int, error) {
+	pending, err := PendingVersions(ctx, db)
+	if err != nil && errors.Is(err, errRefusedRewrite) {
+		return mainSource.pendingVersions(ctx, db)
+	}
+	return pending, err
+}
+
 // mainVersionAfterForkReconcile projects the verified rewrite plan over the
 // existing cursor rows. A gap below the deleted range is significant: a
 // pre-upmerge cursor loses 70-73 and falls back to 55, not 69.
