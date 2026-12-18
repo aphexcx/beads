@@ -1,0 +1,45 @@
+# Fork-only file (aphexcx/beads); upstream gastownhall/beads does not have it.
+#
+# Upstream's pr.yml and pr-risk.yml start only for pull requests into main,
+# release/** and hotfix/**. Naming our integration branch there is not enough
+# on this fork: on a same-repository pull request their jobs (scope first,
+# which every other job needs) ask for Blacksmith runners, which a fork does
+# not have, so the run would wait in the queue for a day (upstream says so in
+# bazel.yml's rbe job).
+#
+# On this fork bazel.yml selects GitHub-hosted runners and local mode.
+# It runs bazel-test, bazel-pure, bazel-release-cross and bazel-doltserver.
+# Local mode leaves RBE disabled. Embedded needs RBE. Proxied and
+# server-storage need RBE and exclude remote mode. Integration and
+# cmd-dolt need RBE or cache mode, and cmd-dolt also excludes remote.
+# Both dolt-race and dolt-int require remote mode.
+# The MCP and npm gates stay off because we omit package-gates: on.
+#
+# Keep this file at each upmerge. Update the branch filter below if the
+# integration branch is renamed.
+name: Fork PR (Bazel, local)
+
+on:
+  pull_request:
+    branches: [ integrated-v1.3.1 ]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  bazel:
+    name: Bazel
+    # GitHub checks a called workflow's permissions against its caller's:
+    # bazel.yml's rrc-seed asks for id-token and its rrc-verify for issues.
+    # Neither runs here (both need mode remote), but the grant must be made.
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    uses: ./.github/workflows/bazel.yml
+    with:
+      details: true

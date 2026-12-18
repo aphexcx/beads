@@ -3028,8 +3028,8 @@ func TestBazelLaneIsGated(t *testing.T) {
 			if entry.Name() == bazelFarmWorkflowName && !reflect.DeepEqual(triggers, []string{"pull_request_target"}) {
 				t.Errorf("%s triggers = %v, want exactly [pull_request_target]", entry.Name(), triggers)
 			}
-			if entry.Name() != "pr.yml" && entry.Name() != "nightly.yml" && entry.Name() != bazelFarmWorkflowName {
-				t.Errorf("%s job %s calls %s; only pr.yml (PRs), nightly.yml and %s (trusted forks) may", entry.Name(), jobName, bazelWorkflowName, bazelFarmWorkflowName)
+			if entry.Name() != "pr.yml" && entry.Name() != "nightly.yml" && entry.Name() != bazelFarmWorkflowName && entry.Name() != "fork-integration-pr.yml" {
+				t.Errorf("%s job %s calls %s; only pr.yml (PRs), nightly.yml, %s (trusted forks) and fork-integration-pr.yml may", entry.Name(), jobName, bazelWorkflowName, bazelFarmWorkflowName)
 			}
 			got := map[string]string{}
 			if m, ok := job.Secrets.(map[string]any); ok {
@@ -3044,14 +3044,16 @@ func TestBazelLaneIsGated(t *testing.T) {
 			want := bazelCallSecrets
 			if entry.Name() == bazelFarmWorkflowName {
 				want = bazelFarmCallSecrets
+			} else if entry.Name() == "fork-integration-pr.yml" {
+				want = map[string]string{}
 			}
-			if !reflect.DeepEqual(got, want) {
+			if job.Secrets == "inherit" || !reflect.DeepEqual(got, want) {
 				t.Errorf("%s job %s secrets = %v, want exactly %v (never inherit)", entry.Name(), jobName, job.Secrets, want)
 			}
 		}
 	}
-	if callers != 3 {
-		t.Errorf("%d jobs call %s, want 3 (pr.yml, nightly.yml, %s)", callers, bazelWorkflowName, bazelFarmWorkflowName)
+	if callers != 4 {
+		t.Errorf("%d jobs call %s, want 4 (pr.yml, nightly.yml, %s, fork-integration-pr.yml)", callers, bazelWorkflowName, bazelFarmWorkflowName)
 	}
 
 	// The gate: needs the call and requires exactly BAZEL plus one id per
