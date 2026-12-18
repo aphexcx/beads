@@ -5,13 +5,18 @@
 # on this fork: on a same-repository pull request their jobs (scope first,
 # which every other job needs) ask for Blacksmith runners, which a fork does
 # not have, so the run would wait in the queue for a day (upstream says so in
-# bazel.yml's rbe job). bazel.yml itself is safe here: in a repository that
-# is not gastownhall's it picks GitHub-hosted runners and mode local, which
-# runs bazel-test, bazel-pure, bazel-release-cross and bazel-doltserver and
-# skips the remote-only tiers (embedded, proxied, server storage, cmd-dolt,
-# integration). This file calls it for every pull request into our
-# integration branch. Keep it at each upmerge; rename the branch here when
-# the integration branch is renamed.
+# bazel.yml's rbe job).
+#
+# On this fork bazel.yml selects GitHub-hosted runners and local mode.
+# It runs bazel-test, bazel-pure, bazel-release-cross and bazel-doltserver.
+# Local mode leaves RBE disabled. Embedded needs RBE. Proxied and
+# server-storage need RBE and exclude remote mode. Integration and
+# cmd-dolt need RBE or cache mode, and cmd-dolt also excludes remote.
+# Both dolt-race and dolt-int require remote mode.
+# The MCP and npm gates stay off because we omit package-gates: on.
+#
+# Keep this file at each upmerge. Update the branch filter below if the
+# integration branch is renamed.
 name: Fork PR (Bazel, local)
 
 on:

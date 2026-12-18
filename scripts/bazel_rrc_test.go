@@ -672,7 +672,7 @@ func TestBazelWorkflowCallersGrantEveryRequestedPermission(t *testing.T) {
 		}
 	}
 	sort.Strings(callers)
-	if want := []string{"bazel-farm.yml", "nightly.yml", "pr.yml"}; !slices.Equal(callers, want) {
+	if want := []string{"bazel-farm.yml", "fork-integration-pr.yml", "nightly.yml", "pr.yml"}; !slices.Equal(callers, want) {
 		t.Errorf("bazel.yml callers %v, want %v", callers, want)
 	}
 }
