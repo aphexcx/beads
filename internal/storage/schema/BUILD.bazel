@@ -161,6 +161,7 @@ go_test(
         "aux_row_id_drift_test.go",
         "call_returning_row_test.go",
         "cli_prepared_ddl_test.go",
+        "column_exists_test.go",
         "content_hash_test.go",
         "content_skew_0066_test.go",
         "content_skew_0072_test.go",

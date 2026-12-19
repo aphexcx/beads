@@ -449,14 +449,80 @@ func orderDependencyRekeys(table string, candidates []depRekey, byCurrentID map[
 	return ordered, nil
 }
 
-// columnExists reports whether table.column is present in the current schema.
+// columnExists reports whether table.column is present in the session's
+// current database. An absent column, an absent table and a session with no
+// database selected all answer false with no error.
+//
+// It probes the ONE table with SHOW COLUMNS, for showColumnExists's reason:
+// Dolt does not push an INFORMATION_SCHEMA.COLUMNS predicate down, so the
+// COUNT(*) this function used to send walked the column catalog of every
+// database on the server, and planForkMainCursor's lineage probe
+// (issues.lease_expires_at) sent it on every open that is not read-only.
+//
+// Every caller keeps the answer that count gave (measured on a Dolt 2.6.0
+// sql-server; TestColumnExistsAnswersAsTheRetiredCountOnSQLServer holds it):
+//
+//   - SHOW COLUMNS fails on a missing table, and a failing statement can pin a
+//     pooled Dolt session to its old catalog (see readCursor). Callers do probe
+//     tables that may be absent (the id re-key passes skip such a table), so
+//     the table is found in the SHOW TABLES listing first (showTableExists,
+//     case-insensitive as the count was) and SHOW COLUMNS goes only to a table
+//     that is there.
+//   - SHOW TABLES fails when no database is selected, where the count read
+//     DATABASE() as NULL and answered 0. SELECT DATABASE() is read first, and
+//     a NULL answers false before anything else is sent.
+//   - The count matched COLUMN_NAME case-insensitively, but SHOW COLUMNS'
+//     LIKE filter matches case-sensitively (LIKE 'mixed_case' does not list a
+//     column stored as Mixed_Case). So the listing is read unfiltered and each
+//     Field compared with strings.EqualFold. That also keeps '_' a literal
+//     character, as the count's '=' did, where LIKE would read it as a
+//     wildcard.
+//
+// Three cheap statements, none on information_schema, none failing on an
+// absent table. table and column are hardcoded identifiers from the migration
+// series, never user input.
 func columnExists(ctx context.Context, db DBConn, table, column string) (bool, error) {
-	var count int
-	if err := db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS
-		 WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = ?`,
-		table, column).Scan(&count); err != nil {
+	var current sql.NullString
+	if err := db.QueryRowContext(ctx, "SELECT DATABASE()").Scan(&current); err != nil {
+		return false, fmt.Errorf("checking %s.%s: reading current database: %w", table, column, err)
+	}
+	if !current.Valid {
+		return false, nil
+	}
+	present, err := showTableExists(ctx, db, table)
+	if err != nil {
 		return false, err
 	}
-	return count > 0, nil
+	if !present {
+		return false, nil
+	}
+
+	//nolint:gosec // G202: table is a hardcoded identifier, never user input.
+	rows, err := db.QueryContext(ctx, "SHOW COLUMNS FROM "+table)
+	if err != nil {
+		return false, fmt.Errorf("checking %s.%s: %w", table, column, err)
+	}
+	defer func() { _ = rows.Close() }()
+	cols, err := rows.Columns()
+	if err != nil {
+		return false, fmt.Errorf("checking %s.%s: %w", table, column, err)
+	}
+	// The first of SHOW COLUMNS' cells (Field, Type, Null, ...) is the name.
+	cells := make([]sql.RawBytes, len(cols))
+	dest := make([]any, len(cols))
+	for i := range cells {
+		dest[i] = &cells[i]
+	}
+	for rows.Next() {
+		if err := rows.Scan(dest...); err != nil {
+			return false, fmt.Errorf("checking %s.%s: %w", table, column, err)
+		}
+		if len(cells) > 0 && strings.EqualFold(string(cells[0]), column) {
+			return true, nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("checking %s.%s: %w", table, column, err)
+	}
+	return false, nil
 }

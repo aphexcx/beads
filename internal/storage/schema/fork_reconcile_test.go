@@ -48,14 +48,34 @@ func expectTableProbe(mock sqlmock.Sqlmock, table string, exists bool) {
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(count))
 }
 
+// expectColumnProbe mocks one columnExists call on a table that is present:
+// the current-database read, the SHOW TABLES listing (holding table), and
+// SHOW COLUMNS of that one table, which lists column only when exists.
 func expectColumnProbe(mock sqlmock.Sqlmock, table, column string, exists bool) {
-	count := 0
+	expectColumnProbeDatabase(mock)
+	expectShowTable(mock, table, true)
+	fields := []string{"zz_other_column"}
 	if exists {
-		count = 1
+		fields = append(fields, column)
 	}
-	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.COLUMNS`).
-		WithArgs(table, column).
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(count))
+	mock.ExpectQuery(`^SHOW COLUMNS FROM ` + table + `$`).WillReturnRows(showColumnsRows(fields...))
+}
+
+// expectColumnProbeNoTable mocks one columnExists call on a table that is
+// absent: the listing lacks it, so no SHOW COLUMNS follows.
+func expectColumnProbeNoTable(mock sqlmock.Sqlmock, table string) {
+	expectColumnProbeDatabase(mock)
+	// The listing carries a lookalike that only starts with table's name, so a
+	// probe that took any row, or a prefix, as presence fails.
+	mock.ExpectQuery("^SHOW TABLES$").
+		WillReturnRows(sqlmock.NewRows([]string{"Tables_in_testdb"}).AddRow(table + "_other"))
+}
+
+// expectColumnProbeDatabase mocks columnExists's first read, the session's
+// current database.
+func expectColumnProbeDatabase(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(`^SELECT DATABASE\(\)$`).
+		WillReturnRows(sqlmock.NewRows([]string{"DATABASE()"}).AddRow("testdb"))
 }
 
 func expectHasContentHashColumn(mock sqlmock.Sqlmock, table string, has bool) {

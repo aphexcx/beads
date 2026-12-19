@@ -477,10 +477,10 @@ func expectOnePendingMigrationAtSetting(t *testing.T, mock sqlmock.Sqlmock, tran
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_types", "count", 1)
 	expectScalar(mock, "SELECT COUNT(*) FROM custom_statuses", "count", 1)
 	// rekeyDependencyIDs probes whether each edge table has an id column; this
-	// mocked world has no such table, so both probes return 0 and the re-key
-	// no-ops without scanning/updating rows.
-	expectColumnExists(mock, false)
-	expectColumnExists(mock, false)
+	// mocked world has no such table, so both probes answer false and the
+	// re-key no-ops without scanning/updating rows.
+	expectColumnProbeNoTable(mock, "dependencies")
+	expectColumnProbeNoTable(mock, "wisp_dependencies")
 	// rekeyAuxRowIDsAllPasses reads the ignored cursor to see whether any
 	// pass's clone-local marker is pending; at latest none is. Each pass then
 	// reads the clone-local re-key state — its crash sentinel and the #4380
@@ -541,17 +541,6 @@ func expectTransactionCommitRestore(mock sqlmock.Sqlmock, value int, restoreErr 
 		return
 	}
 	exec.WillReturnResult(sqlmock.NewResult(0, 0))
-}
-
-// expectColumnExists mocks the INFORMATION_SCHEMA.COLUMNS probe still used by
-// the dependency/aux id-column re-key paths (dep_id_backfill.go).
-func expectColumnExists(mock sqlmock.Sqlmock, present bool) {
-	n := 0
-	if present {
-		n = 1
-	}
-	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.COLUMNS`).
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(n))
 }
 
 // expectContentHashColumnExists mocks the idempotent ensureContentHashColumn

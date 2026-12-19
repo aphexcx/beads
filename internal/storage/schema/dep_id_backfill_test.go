@@ -23,14 +23,14 @@ func depScanRows() *sqlmock.Rows {
 	return sqlmock.NewRows([]string{"id", "issue_id", "depends_on_issue_id", "depends_on_wisp_id", "depends_on_external", "type"})
 }
 
-// expectDepScan primes the id-column probe (expectColumnExists, shared with
-// lock_test.go's under-lock statement sequence) and the table scan. mock is in
+// expectDepScan primes the id-column probe (expectColumnProbe, shared with
+// fork_reconcile_test.go's lineage probes) and the table scan. mock is in
 // sqlmock's default ordered mode, so the Exec expectations each test adds after
 // this also pin the statement ORDER — which is load-bearing here: a DELETE that
 // runs after its UPDATE re-creates the duplicate-primary-key abort, and an
 // UPDATE that runs before the update vacating its target id does the same.
 func expectDepScan(mock sqlmock.Sqlmock, table string, rows *sqlmock.Rows) {
-	expectColumnExists(mock, true)
+	expectColumnProbe(mock, table, "id", true)
 	mock.ExpectQuery(regexp.QuoteMeta(depScanPattern + table)).WillReturnRows(rows)
 }
 
@@ -105,7 +105,7 @@ func TestRekeyDependencyTableRewritesOnlyDivergentRows(t *testing.T) {
 // when the table/id column is absent (older or partial schema).
 func TestRekeyDependencyTableSkipsMissingTable(t *testing.T) {
 	db, mock := newDepMock(t)
-	expectColumnExists(mock, false)
+	expectColumnProbeNoTable(mock, "dependencies")
 
 	wrote, err := rekeyOneTable(db, "dependencies")
 	if err != nil {
