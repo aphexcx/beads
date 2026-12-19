@@ -28,7 +28,12 @@ import (
 // among these. Before, this provider tolerated none of them, so on a
 // proxied-server workspace the refusal's advice could not be followed: the
 // commit's open refused, and the store stayed dirty and behind (dy-b679n).
-func (p *doltSQLProvider) warnWorkingSetReconcileRefusal(err error) bool {
+//
+// It and migrateSchemaCommand are free functions, not provider methods, for
+// readThroughRefusedMigration's reason: the parity test that enumerates
+// doltSQLProvider's method set as the capability surface would otherwise
+// demand the notifying wrapper answer a startup helper.
+func warnWorkingSetReconcileRefusal(err error, proxiedServerMode bool) bool {
 	if errors.Is(err, schema.ErrIgnoredCursorRestoreDeferred) && !schema.IsMigrationLockError(err) {
 		fmt.Fprintf(os.Stderr, "Warning: %v; continuing on the current schema with the saved cursor.\n", err)
 		return true
@@ -39,7 +44,7 @@ func (p *doltSQLProvider) warnWorkingSetReconcileRefusal(err error) bool {
 			"Warning: %v\n"+
 				"  Committing the working set at the current schema; when it completes,\n"+
 				"  re-run '%s'.\n",
-			dirtyErr, p.migrateSchemaCommand())
+			dirtyErr, migrateSchemaCommand(proxiedServerMode))
 		return true
 	}
 	var consentErr *schema.MigrateConsentError
@@ -49,7 +54,7 @@ func (p *doltSQLProvider) warnWorkingSetReconcileRefusal(err error) bool {
 	}
 	var gateErr *schema.RemoteMigrateGateError
 	if errors.As(err, &gateErr) {
-		gateErr.Proxied = p.proxiedServerMode
+		gateErr.Proxied = proxiedServerMode
 		fmt.Fprintf(os.Stderr,
 			"Warning: %s"+
 				"  Working-set reconcile command: continuing on schema v%d without\n"+
@@ -63,8 +68,8 @@ func (p *doltSQLProvider) warnWorkingSetReconcileRefusal(err error) bool {
 // migrateSchemaCommand is the migrate verb this workspace's operator runs
 // after the commit: a proxied-server workspace refuses the bare verb and
 // takes it with --force (bd-n5e58c); every other front door takes it bare.
-func (p *doltSQLProvider) migrateSchemaCommand() string {
-	if p.proxiedServerMode {
+func migrateSchemaCommand(proxiedServerMode bool) string {
+	if proxiedServerMode {
 		return schema.SharedConsentCommandForced
 	}
 	return schema.SharedConsentCommand
