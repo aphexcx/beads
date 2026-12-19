@@ -54,6 +54,7 @@ go_library(
         "uow.go",
         "version_reconciler.go",
         "wake_defers.go",
+        "working_set_reconcile_open.go",
         "workspace_config.go",
     ],
     importpath = "github.com/steveyegge/beads/internal/storage/uow",
