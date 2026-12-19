@@ -176,7 +176,7 @@ func (s lineageScript) column(table, column string, present bool) {
 	if present {
 		rows.AddRow(column, "varchar(255)", "YES", "", nil, "")
 	}
-	s.mock.ExpectQuery("^SHOW COLUMNS FROM " + table + "$").WillReturnRows(rows)
+	s.mock.ExpectQuery("^SHOW COLUMNS FROM `" + table + "`$").WillReturnRows(rows)
 }
 
 func (s lineageScript) index(table, index string, present bool) {
