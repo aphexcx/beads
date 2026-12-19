@@ -223,11 +223,12 @@ func TestMigrateUpTransactionCommitSetErrorFailsPass(t *testing.T) {
 
 	cursor := LatestVersion() - 1
 	// Work detection, then the read-only fork-lineage plan (no fingerprint in
-	// this mocked store), then the seed and the cursor heal: this lineage's
-	// order ahead of the pass.
+	// this mocked store), the dirty preflight (clean), then the seed and the
+	// cursor heal: this lineage's order ahead of the pass.
 	expectCursorProbe(mock, "schema_migrations", true)
 	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", cursor)
 	expectNoForkLineagePlan(mock)
+	expectDirtyPreflightClean(mock)
 	expectIgnorePatternSeedNoop(mock, cursor)
 	expectIgnoredCursorHealNoop(mock)
 	expectTransactionCommitRead(mock, 1)

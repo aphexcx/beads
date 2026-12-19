@@ -401,6 +401,8 @@ func expectOnePendingMigrationAtSetting(t *testing.T, mock sqlmock.Sqlmock, tran
 	expectScalar(mock, "SELECT COUNT(*) FROM schema_migrations WHERE version = ?", "count", 0)
 	expectScalar(mock, "SELECT COUNT(*) FROM ignored_schema_migrations WHERE version = ?", "count", 0)
 	expectNoV14UpmergeFingerprints(mock)
+	// The dirty preflight reads the working set clean.
+	expectDirtyPreflightClean(mock)
 	// The seed is the first write of the pass.
 	expectIgnorePatternSeed(mock, latest-1)
 	expectIgnoredCursorHealNoop(mock)
@@ -600,16 +602,69 @@ func expectDoltStatusRows(mock sqlmock.Sqlmock) {
 // 0063/0064 arrived).
 const eventsFlipVersion = 62
 
+// expectDirtyGuardRefusal is that refusal on this mocked store (the dirty
+// table is `events`, the cursor just below eventsFlipVersion). The guard
+// refuses in refuseDirtyTablesBeforeWrites, before the pass writes or
+// suspends anything (dy-b679n): no seed write, no cursor heal, no SET of
+// dolt_transaction_commit. The late guard in migrateUpAfterReconcile is
+// scripted by expectDirtyGuardRefusalAtSetting.
 func expectDirtyGuardRefusal(t *testing.T, mock sqlmock.Sqlmock) {
 	t.Helper()
-	expectDirtyGuardRefusalAtSetting(t, mock, 0, nil)
+	cursor := eventsFlipVersion - 1
+	expectDirtyGuardWorkAndPlan(mock, cursor)
+	expectDirtyPreflightEventsRefusal(mock, cursor)
 }
 
-// expectDirtyGuardRefusalAtSetting is expectDirtyGuardRefusal with an explicit
-// session dolt_transaction_commit value (see expectTransactionCommitSuspend):
-// a non-zero value additionally expects the pass's entry SET and exit
-// restoration straddling the refusal. restoreErr, when non-nil, is the error
-// the restoration itself fails with.
+// expectDirtyGuardWorkAndPlan scripts what MigrateUp reads before its dirty
+// preflight on the mocked store the dirty-guard helpers share: work is needed
+// (main cursor behind) and the read-only fork-lineage plan finds no
+// fingerprint (no bd-dn6 main row 54, no 2026-08 main row 73 or ignored row
+// 22, no v1.4.0 pair), so nothing is planned.
+func expectDirtyGuardWorkAndPlan(mock sqlmock.Sqlmock, cursor int) {
+	expectCursorProbe(mock, "schema_migrations", true)
+	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", cursor)
+	expectScalar(mock, "SELECT COUNT(*) FROM schema_migrations WHERE version = ?", "count", 0)
+	expectSchemaTableExists(mock, ignoredSource.cursorTable, true)
+	expectScalar(mock, "SELECT COUNT(*) FROM schema_migrations WHERE version = ?", "count", 0)
+	expectScalar(mock, "SELECT COUNT(*) FROM ignored_schema_migrations WHERE version = ?", "count", 0)
+	expectNoV14UpmergeFingerprints(mock)
+}
+
+// expectDirtyPreflightClean scripts refuseDirtyTablesBeforeWrites on a store
+// with no committable dirty table: its one dolt_status read, nothing more.
+func expectDirtyPreflightClean(mock sqlmock.Sqlmock) {
+	expectDoltStatusRows(mock)
+}
+
+// expectDirtyPreflightEventsRefusal scripts refuseDirtyTablesBeforeWrites
+// refusing the dirty `events` table at main cursor `cursor` (below 0062, which
+// drops and recreates events; ignored 0019 creates it), with no rewrite
+// planned, the dolt_ignore seed already complete, no ignored cursor table and
+// no local_metadata: the status read, the seed projection's reads (no pattern
+// missing, so no LIKE read follows), the stray-scratch probe, both cursors,
+// then each aux re-key pass's state probe, which stops at local_metadata's
+// absence. Every statement is a read.
+func expectDirtyPreflightEventsRefusal(mock sqlmock.Sqlmock, cursor int) {
+	expectDoltStatusDirtyEvents(mock)
+	expectIgnoreSeedProbe(mock, cursor, expectedIgnoreSeedCandidates(cursor))
+	expectShowTable(mock, ignoredCursorUntrackTempTable, false)
+	expectCursorProbe(mock, "schema_migrations", true)
+	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", cursor)
+	expectCursorProbe(mock, "ignored_schema_migrations", false)
+	for range auxRekeyPasses {
+		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.TABLES`).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	}
+}
+
+// expectDirtyGuardRefusalAtSetting scripts the LATE dirty guard, the one
+// migrateUpAfterReconcile asks again after the pass's preparations: the
+// preflight read the store clean, and `events` is dirty by the time the late
+// guard reads it (another client of a shared server writing in between). It
+// takes an explicit session dolt_transaction_commit value (see
+// expectTransactionCommitSuspend): a non-zero value additionally expects the
+// pass's entry SET and exit restoration straddling the refusal. restoreErr,
+// when non-nil, is the error the restoration itself fails with.
 func expectDirtyGuardRefusalAtSetting(t *testing.T, mock sqlmock.Sqlmock, transactionCommit int, restoreErr error) {
 	t.Helper()
 
@@ -633,17 +688,12 @@ func expectDirtyGuardMainIntersection(t *testing.T, mock sqlmock.Sqlmock, transa
 
 	cursor := eventsFlipVersion - 1
 
-	// migrationWorkNeeded: main cursor behind -> work needed (short-circuits).
-	expectCursorProbe(mock, "schema_migrations", true)
-	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", cursor)
-	// Fork-lineage plan (read-only, before any write): no bd-dn6 fingerprint
-	// (main row 54) and no 2026-08 upmerge fingerprints (main row 73, ignored
-	// row 22) in this mocked world, so nothing is planned.
-	expectScalar(mock, "SELECT COUNT(*) FROM schema_migrations WHERE version = ?", "count", 0)
-	expectSchemaTableExists(mock, ignoredSource.cursorTable, true)
-	expectScalar(mock, "SELECT COUNT(*) FROM schema_migrations WHERE version = ?", "count", 0)
-	expectScalar(mock, "SELECT COUNT(*) FROM ignored_schema_migrations WHERE version = ?", "count", 0)
-	expectNoV14UpmergeFingerprints(mock)
+	// migrationWorkNeeded (main cursor behind: work needed) and the read-only
+	// fork-lineage plan, which plans nothing.
+	expectDirtyGuardWorkAndPlan(mock, cursor)
+	// The preflight reads the working set clean: `events` is dirtied between
+	// it and the late guard below.
+	expectDirtyPreflightClean(mock)
 	expectIgnorePatternSeedNoop(mock, cursor)
 	expectIgnoredCursorHealNoop(mock)
 	expectTransactionCommitSuspend(mock, transactionCommit)
@@ -1069,10 +1119,9 @@ func TestMigrateUpWithLockFreshBootstrapHealCapabilityIsOneShot(t *testing.T) {
 	mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_RESET('--hard')")).
 		WillReturnRows(sqlmock.NewRows([]string{"status"}))
 	// The reset returns to the v60 HEAD used by expectDirtyGuardRefusal. The
-	// rerun repeats migrationWorkNeeded, the read-only fork-lineage plan
-	// (fingerprints absent) and the no-op ignore-pattern seed before the
-	// pre-migration dolt_status read, where the injected transient failure
-	// occurs.
+	// rerun repeats migrationWorkNeeded and the read-only fork-lineage plan
+	// (fingerprints absent) before the dirty preflight's dolt_status read,
+	// where the injected transient failure occurs: before any write.
 	expectCursorProbe(mock, "schema_migrations", true)
 	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", LatestVersion()-2)
 	expectScalar(mock, "SELECT COUNT(*) FROM schema_migrations WHERE version = ?", "count", 0)
@@ -1080,9 +1129,6 @@ func TestMigrateUpWithLockFreshBootstrapHealCapabilityIsOneShot(t *testing.T) {
 	expectScalar(mock, "SELECT COUNT(*) FROM schema_migrations WHERE version = ?", "count", 0)
 	expectScalar(mock, "SELECT COUNT(*) FROM ignored_schema_migrations WHERE version = ?", "count", 0)
 	expectNoV14UpmergeFingerprints(mock)
-	expectIgnorePatternSeedNoop(mock, LatestVersion()-2)
-	expectIgnoredCursorHealNoop(mock)
-	expectTransactionCommitRead(mock, 0)
 	mock.ExpectQuery("(?s)SELECT s\\.table_name, s\\.staged\\s+FROM dolt_status s").
 		WillReturnError(errors.New("connection reset"))
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT RELEASE_LOCK(?)")).

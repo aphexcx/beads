@@ -1027,6 +1027,12 @@ func migrateUpConsented(ctx context.Context, db DBConn) (int, error) {
 		if err != nil {
 			return 0, fmt.Errorf("reconciling fork-lineage migration cursors: %w", err)
 		}
+		// The dirty-table guard, asked against the cursors as the plan will
+		// leave them and before the first write below, so a refused pass
+		// leaves the store exactly as found (refuseDirtyTablesBeforeWrites).
+		if err := refuseDirtyTablesBeforeWrites(ctx, db, forkRewrites); err != nil {
+			return 0, err
+		}
 	}
 
 	// Re-assert the canonical dolt_ignore patterns whether or not migration
@@ -1168,13 +1174,17 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, needed, seedChanged
 	for name := range auxRekeyExempt {
 		delete(dirtyBefore, name)
 	}
+	// refuseDirtyTablesBeforeWrites asked this same question before the seed,
+	// the cursor heal, the unstaging and the cursor rewrites above, on the
+	// state they would leave. Asked again on the state they did leave, it
+	// refuses only if the two differ (another client of a shared server
+	// writing in between).
 	touchedDirtyTables, err := mainSource.pendingMigrationDirtyTables(ctx, db, dirtyBefore)
 	if err != nil {
 		return 0, fmt.Errorf("checking dirty tables against pending migrations: %w", err)
 	}
 	// The ignored series is checked here too, before any numbered migration
-	// or rekey runs, so its refusal applies none of them (the seed and
-	// cursor-heal preparations above may already have run) and can be the
+	// or rekey runs, so its refusal applies none of them and can be the
 	// same *DirtyTablesError the working-set-reconcile opens tolerate
 	// (gastownhall/beads#5816). The ignored cursor is read before the main
 	// series runs; no main migration advances it or leaves an ignored
@@ -2063,7 +2073,15 @@ func (m migrationSource) pendingMigrationDirtyTables(ctx context.Context, db DBC
 	if err != nil {
 		return nil, err
 	}
+	return m.pendingMigrationDirtyTablesAfter(current, dirtyBefore)
+}
 
+// pendingMigrationDirtyTablesAfter is pendingMigrationDirtyTables for a cursor
+// read as current: the dirty tables that a migration above current alters.
+func (m migrationSource) pendingMigrationDirtyTablesAfter(current int, dirtyBefore map[string]dirtyTableState) ([]string, error) {
+	if len(dirtyBefore) == 0 {
+		return nil, nil
+	}
 	dirtyNames := sortedDirtyTableNames(dirtyBefore)
 	touched := make(map[string]struct{})
 	for _, mf := range m.list() {
