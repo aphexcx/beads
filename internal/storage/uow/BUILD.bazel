@@ -193,6 +193,7 @@ go_test(
         "versioned_history_activation_cost_test.go",
         "versioned_read_contract_test.go",
         "wake_defers_workspace_test.go",
+        "working_set_reconcile_open_test.go",
         "workspace_config_contract_test.go",
     ],
     data = [

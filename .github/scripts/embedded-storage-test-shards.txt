@@ -247,6 +247,7 @@
 40 9 TestMergeWithStrategy_LeavesPreMergePendingChanges
 40 9 TestPristineEmbeddedDoltFixtureRelocatesPrefixes
 40 9 TestUpdateMergeOps_DoltEngine
+40 9 TestV14UpmergeDirtyRowInAnUntouchedTableDoesNotRefuse
 
 40 10 TestEmbeddedClaimerStampsStartedAtOnceAcrossTheTwoWritesItChoosesBetween
 40 10 TestEmbeddedDependencyEditorRemoveIsIdempotent
@@ -272,6 +273,7 @@
 40 11 TestEmbeddedReadyClaimerRecordsOneHistoryEntryForAWin
 40 11 TestEventsJournal_ActorMatrixOnEmbedded
 40 11 TestMemoriesContract
+40 11 TestV14UpmergeDirtyRefusalKeepsAStagedChangeStaged
 40 11 TestWithPeerAuth_WarnsWhenStoredPeerSuppressesAmbientPasswordStored
 
 40 12 TestCounterExcludeStatusAcceptsAWorkspaceCustomStatusWithoutIncludeInfra
@@ -615,6 +617,7 @@
 40 34 TestMissingRequiredColumnRefusesAtOpen
 40 34 TestQuerierContract
 40 34 TestReadyWorkStatementBudget
+40 34 TestV14UpmergeDirtyRefusalWritesNothing
 
 40 35 TestCreateBatchFastPathsMatchPerRowSettled_Embedded
 40 35 TestEmbeddedBatchCloserAllIdempotentBatchLandsNothing
