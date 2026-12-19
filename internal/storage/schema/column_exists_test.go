@@ -222,8 +222,9 @@ func retiredColumnCount(ctx context.Context, db DBConn, table, column string) (b
 }
 
 // dropBeforeShowColumns is a DBConn that runs drop once, just before it sends
-// the first SHOW COLUMNS: another connection dropping the table between
-// columnExists's listing and its SHOW COLUMNS.
+// the first SHOW COLUMNS: another connection dropping the table (or its
+// database, or a right to read it) between columnExists's listing and its
+// SHOW COLUMNS.
 type dropBeforeShowColumns struct {
 	DBConn
 	drop    func() error
@@ -234,7 +235,7 @@ func (d *dropBeforeShowColumns) QueryContext(ctx context.Context, query string, 
 	if !d.dropped && strings.HasPrefix(query, "SHOW COLUMNS FROM ") {
 		d.dropped = true
 		if err := d.drop(); err != nil {
-			return nil, fmt.Errorf("dropping the table before SHOW COLUMNS: %w", err)
+			return nil, fmt.Errorf("running the drop before SHOW COLUMNS: %w", err)
 		}
 	}
 	return d.DBConn.QueryContext(ctx, query, args...)
@@ -243,20 +244,24 @@ func (d *dropBeforeShowColumns) QueryContext(ctx context.Context, query string, 
 // TestColumnExistsAnswersAsTheRetiredCountOnSQLServer holds columnExists to the
 // INFORMATION_SCHEMA count it replaced, on a real Dolt sql-server, for every
 // shape a caller can meet: a present column, an absent column, an absent
-// table, names holding '_' or '%', names in another letter case, table names
-// that only work quoted (a reserved word, a backtick, a dot), a view, and
-// every (table, column) pair this package's callers pass; on a pooled handle,
-// on a pinned session, inside a transaction that commits and one that rolls
-// back, on a session holding the migration lock, and on a session with no
-// database selected. It also shows that probing an absent table leaves the
-// session able to see that table once another connection creates it, that
-// the probe of a table inside a transaction neither fails it nor changes what
-// it keeps,
-// that temporary tables answer as the count does, and that a table another
-// connection drops between the listing and SHOW COLUMNS answers false with
-// no error, as the count did. The two answers that differ from the count (see
-// columnExists), on a session whose database another connection dropped and
-// on a view inside a transaction that rolls back, are pinned too.
+// table, names holding '_' or '%' (a column's or a table's), names in another
+// letter case, table names that only work quoted (a reserved word, backticks
+// inside the name or at either edge of it, a dot, a space, a hyphen, a quote,
+// a backslash), a view, and every (table, column) pair this package's callers
+// pass; on a pooled handle, on a pinned session, inside a transaction that
+// commits and one that rolls back, on a session holding the migration lock,
+// on a session with no database selected, and on the session of a user that
+// may read only some tables. It also shows that probing an absent table
+// leaves the session able to see that table once another connection creates
+// it, that the probe of a table inside a transaction neither fails it, nor
+// commits it early, nor changes what it keeps, that temporary tables answer
+// as the count does, and that a table another connection drops between the
+// listing and SHOW COLUMNS answers false with no error, as the count did. The
+// answers that differ from the count (see columnExists) are pinned too: on a
+// session whose database another connection dropped, before the probe or
+// between its statements; on a view inside a transaction that rolls back; on
+// a view whose base table was dropped; and on a table whose right to read it
+// is revoked between the listing and SHOW COLUMNS.
 func TestColumnExistsAnswersAsTheRetiredCountOnSQLServer(t *testing.T) {
 	ctx := context.Background()
 	port := startScratchDoltServer(t)
@@ -277,6 +282,21 @@ func TestColumnExistsAnswersAsTheRetiredCountOnSQLServer(t *testing.T) {
 		"CREATE TABLE `order` (x INT)",
 		"CREATE TABLE `a``b` (x INT)",
 		"CREATE TABLE `dotdb.tbl` (x INT)",
+		// '_' in a table name is no wildcard: t_a_b and txaxb are two tables.
+		"CREATE TABLE t_a_b (c INT)",
+		"CREATE TABLE txaxb (d INT)",
+		// Backticks apart, together and at either edge (a`b`c, a``b, `lead,
+		// trail`, `edge`), and other characters only a quoted name holds.
+		"CREATE TABLE `a``b``c` (x INT)",
+		"CREATE TABLE `a````b` (x INT)",
+		"CREATE TABLE ```lead` (x INT)",
+		"CREATE TABLE `trail``` (x INT)",
+		"CREATE TABLE ```edge``` (x INT)",
+		"CREATE TABLE `my table` (x INT)",
+		"CREATE TABLE `my-table` (x INT)",
+		"CREATE TABLE `a'b` (x INT)",
+		"CREATE TABLE `a\"b` (x INT)",
+		"CREATE TABLE `a\\b` (x INT)",
 		"CREATE VIEW v_issues AS SELECT id, lease_expires_at FROM issues",
 		"CREATE TABLE shadow_t (base_col INT)",
 		// The other tables this package's callers probe.
@@ -321,6 +341,26 @@ func TestColumnExistsAnswersAsTheRetiredCountOnSQLServer(t *testing.T) {
 		{"a`b", "x", true},
 		{"dotdb.tbl", "x", true},  // column_probe's table "dotdb.tbl",
 		{"dotdb.tbl", "y", false}, // not table tbl of database dotdb
+		// '_' in a table name compared exactly: t_a_b is not txaxb.
+		{"t_a_b", "c", true},
+		{"t_a_b", "d", false},
+		{"txaxb", "d", true},
+		{"txaxb", "c", false},
+		// Backticks apart, together and at either edge, then other
+		// characters only a quoted name holds.
+		{"a`b`c", "x", true},
+		{"a`b`c", "y", false},
+		{"a``b", "x", true},
+		{"`lead", "x", true},
+		{"trail`", "x", true},
+		{"`edge`", "x", true},
+		{"my table", "x", true},
+		{"my table", "y", false},
+		{"my-table", "x", true},
+		{"a'b", "x", true},
+		{"a\"b", "x", true},
+		{"a\\b", "x", true},
+		{"a\\b", "y", false},
 		{"v_issues", "lease_expires_at", true},
 		{"v_issues", "absent_column", false},
 		// Every (table, column) pair this package's callers pass.
@@ -340,6 +380,15 @@ func TestColumnExistsAnswersAsTheRetiredCountOnSQLServer(t *testing.T) {
 		{"issues", "last_activity", false},
 		{"issues", "role_type", false},
 		{"issues", "rig", false},
+	}
+	// noView is every case but the view's. On Dolt 2.6.0, SHOW COLUMNS of a
+	// view commits an open transaction (see columnExists), so the two
+	// transaction subtests leave the view out, and its own subtest pins that.
+	noView := cases[:0:0]
+	for _, c := range cases {
+		if c.table != "v_issues" {
+			noView = append(noView, c)
+		}
 	}
 	checkCases := func(t *testing.T, surface string, db DBConn, cases []columnCase) {
 		t.Helper()
@@ -369,6 +418,15 @@ func TestColumnExistsAnswersAsTheRetiredCountOnSQLServer(t *testing.T) {
 	})
 
 	t.Run("inside a transaction", func(t *testing.T) {
+		// seen counts the transaction's row from another connection.
+		seen := func(t *testing.T) int {
+			t.Helper()
+			var n int
+			if err := pool.QueryRowContext(ctx, "SELECT COUNT(*) FROM issues WHERE id = 'written-in-tx'").Scan(&n); err != nil {
+				t.Fatalf("read back: %v", err)
+			}
+			return n
+		}
 		tx, err := pool.BeginTx(ctx, nil)
 		if err != nil {
 			t.Fatalf("begin: %v", err)
@@ -377,15 +435,18 @@ func TestColumnExistsAnswersAsTheRetiredCountOnSQLServer(t *testing.T) {
 			_ = tx.Rollback()
 			t.Fatalf("insert: %v", err)
 		}
-		check(t, "tx", tx)
+		// Every case but the view's (noView).
+		checkCases(t, "tx", tx, noView)
+		// No probe committed the transaction: its row is not seen before
+		// tx.Commit, and is after it.
+		if n := seen(t); n != 0 {
+			_ = tx.Rollback()
+			t.Fatalf("the transaction's row before commit, after the probes: %d, want 0", n)
+		}
 		if err := tx.Commit(); err != nil {
 			t.Fatalf("commit after the probes: %v", err)
 		}
-		var n int
-		if err := pool.QueryRowContext(ctx, "SELECT COUNT(*) FROM issues WHERE id = 'written-in-tx'").Scan(&n); err != nil {
-			t.Fatalf("read back: %v", err)
-		}
-		if n != 1 {
+		if n := seen(t); n != 1 {
 			t.Fatalf("the transaction's row after commit: %d, want 1", n)
 		}
 	})
@@ -439,13 +500,7 @@ func TestColumnExistsAnswersAsTheRetiredCountOnSQLServer(t *testing.T) {
 	})
 
 	t.Run("inside a transaction that rolls back", func(t *testing.T) {
-		// Every case but the view's, which the next subtest takes.
-		noView := cases[:0:0]
-		for _, c := range cases {
-			if c.table != "v_issues" {
-				noView = append(noView, c)
-			}
-		}
+		// Every case but the view's (noView), which the next subtest takes.
 		tx, err := pool.BeginTx(ctx, nil)
 		if err != nil {
 			t.Fatalf("begin: %v", err)
@@ -513,7 +568,8 @@ func TestColumnExistsAnswersAsTheRetiredCountOnSQLServer(t *testing.T) {
 		if kept != 1 {
 			t.Fatalf("columnExists on a view inside a rolled-back transaction: its write left %d rows; "+
 				"this pin expects 1, as Dolt 2.6.0 commits on SHOW COLUMNS of a view. If the server no longer does, "+
-				"move the view back into the rollback subtest and drop the paragraph from columnExists's comment", kept)
+				"give the two transaction subtests every case (drop noView) and drop the sentence from "+
+				"columnExists's comment", kept)
 		}
 	})
 
@@ -623,6 +679,113 @@ func TestColumnExistsAnswersAsTheRetiredCountOnSQLServer(t *testing.T) {
 		if has54, err := cursorRowExists(ctx, conn, "schema_migrations", 54); has54 ||
 			!errors.As(err, &cursorErr) || cursorErr.Number != 1049 {
 			t.Fatalf("the cursor read on the dropped database: (%t, %v), want false and Error 1049", has54, err)
+		}
+	})
+
+	t.Run("a database dropped between the listing and SHOW COLUMNS", func(t *testing.T) {
+		racingDB := openScratchDatabase(t, ctx, port, "dropped_midway_db")
+		if _, err := racingDB.ExecContext(ctx, "CREATE TABLE t1 (c INT)"); err != nil {
+			t.Fatalf("create: %v", err)
+		}
+		conn := pinConn(t, ctx, racingDB)
+		racing := &dropBeforeShowColumns{DBConn: conn, drop: func() error {
+			_, err := pool.ExecContext(ctx, "DROP DATABASE dropped_midway_db")
+			return err
+		}}
+		got, err := columnExists(ctx, racing, "t1", "c")
+		if !racing.dropped {
+			t.Fatalf("the probe sent no SHOW COLUMNS, so nothing was dropped between its statements")
+		}
+		// The dropped database's Error 1049, kept apart from the count as in
+		// the subtest before: SHOW COLUMNS fails with it, not with 1146, so it
+		// is returned, not read as an absent table.
+		var myErr *mysql.MySQLError
+		if got || !errors.As(err, &myErr) || myErr.Number != 1049 {
+			t.Fatalf("database dropped after the listing: (%t, %v), want false and Error 1049", got, err)
+		}
+		old, oldErr := retiredColumnCount(ctx, conn, "t1", "c")
+		if oldErr != nil || old {
+			t.Fatalf("retired count after the drop: (%t, %v), want (false, nil)", old, oldErr)
+		}
+	})
+
+	t.Run("a view whose base table was dropped", func(t *testing.T) {
+		// A database of its own, so no other subtest's listing holds the view.
+		db := openScratchDatabase(t, ctx, port, "dangling_view_db")
+		for _, stmt := range []string{
+			"CREATE TABLE gone_base (k INT)",
+			"CREATE VIEW v_dangling AS SELECT k FROM gone_base",
+			"DROP TABLE gone_base",
+		} {
+			if _, err := db.ExecContext(ctx, stmt); err != nil {
+				t.Fatalf("%s: %v", stmt, err)
+			}
+		}
+		old, oldErr := retiredColumnCount(ctx, db, "v_dangling", "k")
+		if oldErr != nil || old {
+			t.Fatalf("retired count on the dangling view: (%t, %v), want (false, nil)", old, oldErr)
+		}
+		// The third answer kept apart from the count (see columnExists): the
+		// listing still names the view, and SHOW COLUMNS of it fails with
+		// Error 1105, which is returned. No caller probes a view.
+		if listed, err := showTableExists(ctx, db, "v_dangling"); err != nil || !listed {
+			t.Fatalf("the listing of the dangling view: (%t, %v); this pin expects (true, nil)", listed, err)
+		}
+		got, err := columnExists(ctx, db, "v_dangling", "k")
+		var myErr *mysql.MySQLError
+		if got || !errors.As(err, &myErr) || myErr.Number != 1105 {
+			t.Fatalf("columnExists on a view whose base table was dropped: (%t, %v); this pin expects false and "+
+				"Error 1105, as Dolt 2.6.0 lists the view and fails SHOW COLUMNS of it. If it now answers as the "+
+				"count does, assert that here and drop the sentence from columnExists's comment", got, err)
+		}
+	})
+
+	t.Run("a user that may read only some tables", func(t *testing.T) {
+		db := openScratchDatabase(t, ctx, port, "limited_db")
+		for _, stmt := range []string{
+			"CREATE TABLE granted_t (c INT)",
+			"CREATE TABLE hidden_t (c INT)",
+			"CREATE TABLE revoked_t (c INT)",
+			"CREATE USER 'limited'@'127.0.0.1'",
+			"GRANT SELECT ON limited_db.granted_t TO 'limited'@'127.0.0.1'",
+			"GRANT SELECT ON limited_db.revoked_t TO 'limited'@'127.0.0.1'",
+		} {
+			if _, err := db.ExecContext(ctx, stmt); err != nil {
+				t.Fatalf("%s: %v", stmt, err)
+			}
+		}
+		limited, err := sql.Open("mysql", fmt.Sprintf("limited@tcp(127.0.0.1:%d)/limited_db?parseTime=true", port))
+		if err != nil {
+			t.Fatalf("open as the limited user: %v", err)
+		}
+		defer limited.Close()
+		// The listing holds only what the user may read, as the count did.
+		checkCases(t, "limited user", limited, []columnCase{
+			{"granted_t", "c", true},
+			{"granted_t", "z", false},
+			{"hidden_t", "c", false},
+		})
+		// A right revoked between the listing and SHOW COLUMNS: Dolt refuses
+		// the statement with Error 1105, not 1146, so the refusal is returned,
+		// not read as an absent table; the count, sent after the revoke,
+		// answers (false, nil).
+		conn := pinConn(t, ctx, limited)
+		racing := &dropBeforeShowColumns{DBConn: conn, drop: func() error {
+			_, err := db.ExecContext(ctx, "REVOKE SELECT ON limited_db.revoked_t FROM 'limited'@'127.0.0.1'")
+			return err
+		}}
+		got, err := columnExists(ctx, racing, "revoked_t", "c")
+		if !racing.dropped {
+			t.Fatalf("the probe sent no SHOW COLUMNS, so nothing was revoked between its statements")
+		}
+		var myErr *mysql.MySQLError
+		if got || !errors.As(err, &myErr) || myErr.Number != 1105 {
+			t.Fatalf("columnExists with its right revoked after the listing: (%t, %v), want false and Error 1105",
+				got, err)
+		}
+		old, oldErr := retiredColumnCount(ctx, conn, "revoked_t", "c")
+		if oldErr != nil || old {
+			t.Fatalf("retired count after the revoke: (%t, %v), want (false, nil)", old, oldErr)
 		}
 	})
 }
