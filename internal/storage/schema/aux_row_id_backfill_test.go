@@ -163,7 +163,7 @@ func TestRekeyAuxRowTableConvergesRandomIDs(t *testing.T) {
 	}
 	defer db.Close()
 
-	expectColumnExists(mock, true)
+	expectColumnProbe(mock, "comments", "id", true)
 	expectCommentsSelect(mock).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "issue_id", "author", "text", "created_at"}).
 			AddRow("random-a", "bd-1", "steve", "first", "2026-06-09 12:00:00").
@@ -173,7 +173,7 @@ func TestRekeyAuxRowTableConvergesRandomIDs(t *testing.T) {
 	// content group. comments.updated_at (0072) is probed once and pinned in
 	// every UPDATE so its ON UPDATE attribute does not re-stamp the row
 	// (gf-xid finding 2f).
-	expectColumnExists(mock, true)
+	expectColumnProbe(mock, "comments", "updated_at", true)
 	mock.ExpectExec(regexp.QuoteMeta(commentsRekeyUpdate)).
 		WithArgs(rowid.New("comments", 0, commentDigest("bd-1", "steve", "first", "2026-06-09 12:00:00")), "random-a").
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -205,7 +205,7 @@ func TestRekeyAuxRowTableDuplicateRowsGetDistinctOrdinals(t *testing.T) {
 
 	digest := commentDigest("bd-1", "steve", "same text", "2026-06-09 12:00:00")
 
-	expectColumnExists(mock, true)
+	expectColumnProbe(mock, "comments", "id", true)
 	expectCommentsSelect(mock).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "issue_id", "author", "text", "created_at"}).
 			AddRow("zzz-random", "bd-1", "steve", "same text", "2026-06-09 12:00:00").
@@ -213,7 +213,7 @@ func TestRekeyAuxRowTableDuplicateRowsGetDistinctOrdinals(t *testing.T) {
 
 	// Free rows are assigned in sorted-current-id order: aaa-random takes
 	// ordinal 0, zzz-random takes ordinal 1.
-	expectColumnExists(mock, true)
+	expectColumnProbe(mock, "comments", "updated_at", true)
 	mock.ExpectExec(regexp.QuoteMeta(commentsRekeyUpdate)).
 		WithArgs(rowid.New("comments", 0, digest), "aaa-random").
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -247,14 +247,14 @@ func TestRekeyAuxRowTableKeepsHeldTargetsStable(t *testing.T) {
 	digest := commentDigest("bd-1", "steve", "same text", "2026-06-09 12:00:00")
 	held := rowid.New("comments", 1, digest)
 
-	expectColumnExists(mock, true)
+	expectColumnProbe(mock, "comments", "id", true)
 	expectCommentsSelect(mock).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "issue_id", "author", "text", "created_at"}).
 			AddRow(held, "bd-1", "steve", "same text", "2026-06-09 12:00:00").
 			AddRow("random-x", "bd-1", "steve", "same text", "2026-06-09 12:00:00"))
 
 	// The held row is untouched; the random row takes the remaining ordinal 0.
-	expectColumnExists(mock, true)
+	expectColumnProbe(mock, "comments", "updated_at", true)
 	mock.ExpectExec(regexp.QuoteMeta(commentsRekeyUpdate)).
 		WithArgs(rowid.New("comments", 0, digest), "random-x").
 		WillReturnResult(sqlmock.NewResult(0, 1))
@@ -294,13 +294,11 @@ func TestRekeyAuxRowTablePinsUpdatedAtOnlyWhenTheColumnExists(t *testing.T) {
 				t.Fatalf("sqlmock.New: %v", err)
 			}
 			defer db.Close()
-			expectColumnExists(mock, true)
+			expectColumnProbe(mock, "comments", "id", true)
 			expectCommentsSelect(mock).
 				WillReturnRows(sqlmock.NewRows([]string{"id", "issue_id", "author", "text", "created_at"}).
 					AddRow("random-a", "bd-1", "steve", "first", "2026-06-09 12:00:00"))
-			mock.ExpectQuery(`SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.COLUMNS`).
-				WithArgs("comments", "updated_at").
-				WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(map[bool]int{true: 1, false: 0}[tc.present]))
+			expectColumnProbe(mock, "comments", "updated_at", tc.present)
 			mock.ExpectExec(regexp.QuoteMeta(tc.stmt)).
 				WithArgs(rowid.New("comments", 0, digest), "random-a").
 				WillReturnResult(sqlmock.NewResult(0, 1))
@@ -338,7 +336,7 @@ func TestRekeyAuxRowTableIdempotent(t *testing.T) {
 
 	digest := commentDigest("bd-1", "steve", "hello", "2026-06-09 12:00:00")
 
-	expectColumnExists(mock, true)
+	expectColumnProbe(mock, "comments", "id", true)
 	expectCommentsSelect(mock).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "issue_id", "author", "text", "created_at"}).
 			AddRow(rowid.New("comments", 0, digest), "bd-1", "steve", "hello", "2026-06-09 12:00:00"))
@@ -365,7 +363,7 @@ func TestRekeyAuxRowTableSkipsMissingTable(t *testing.T) {
 	}
 	defer db.Close()
 
-	expectColumnExists(mock, false)
+	expectColumnProbeNoTable(mock, "comments")
 
 	wrote, err := rekeyAuxRowTable(context.Background(), db, commentsTable)
 	if err != nil {
@@ -425,9 +423,9 @@ func TestRekeyAuxRowIDsRunsAllTablesWhenMarkerPending(t *testing.T) {
 	expectAuxRekeyState(mock, false)
 	expectSetAuxRekeySentinel(mock)
 	// Each of the four tables is probed; this mocked world has none of them,
-	// so each probe returns 0 and the loop completes without scanning.
-	for range auxRekeyTables {
-		expectColumnExists(mock, false)
+	// so each probe answers false and the loop completes without scanning.
+	for _, tb := range auxRekeyTables {
+		expectColumnProbeNoTable(mock, tb.name)
 	}
 	expectClearAuxRekeySentinel(mock)
 
@@ -581,8 +579,8 @@ func TestRekeyAuxRowIDsResumesAfterCrash(t *testing.T) {
 	expectIgnoredSentinelProbes(mock, true)
 	expectAuxRekeyState(mock, true)
 	expectSetAuxRekeySentinel(mock)
-	for range auxRekeyTables {
-		expectColumnExists(mock, false)
+	for _, tb := range auxRekeyTables {
+		expectColumnProbeNoTable(mock, tb.name)
 	}
 	expectClearAuxRekeySentinel(mock)
 
@@ -613,8 +611,8 @@ func TestRekeyAuxRowIDsKeepsSentinelOnFailure(t *testing.T) {
 	expectAuxRekeyState(mock, false)
 	expectSetAuxRekeySentinel(mock)
 	// First table probe fails; no DELETE of the sentinel may follow.
-	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.COLUMNS`).
-		WillReturnError(errors.New("boom"))
+	expectColumnProbeDatabase(mock)
+	mock.ExpectQuery("^SHOW TABLES$").WillReturnError(errors.New("boom"))
 
 	if _, err := rekeyAuxRowIDs(context.Background(), db, auxRekeyPassInitial.shippedMainVersion-1, auxRekeyPassInitial); err == nil {
 		t.Fatal("expected the table failure to propagate")
@@ -660,7 +658,7 @@ func TestRekeyAuxRowIDsAllPassesSharesDriftRecordAcrossPasses(t *testing.T) {
 	// expectation) and clears the record.
 	expectAuxRekeyStateForPass(mock, auxRekeyPassInitial, false, "events")
 	expectSetAuxRekeySentinelForPass(mock, auxRekeyPassInitial)
-	expectColumnExists(mock, false)
+	expectColumnProbeNoTable(mock, "events")
 	expectClearAuxRekeyDrifted(mock)
 	expectClearAuxRekeySentinelForPass(mock, auxRekeyPassInitial)
 

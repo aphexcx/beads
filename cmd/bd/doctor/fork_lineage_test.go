@@ -164,8 +164,19 @@ func (s lineageScript) table(name string, present bool) {
 	s.query("SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES", lineageCount(present), name)
 }
 
+// column answers one column probe: the session's current database, the SHOW
+// TABLES listing holding table, then SHOW COLUMNS of that one table, which
+// lists column only when present.
 func (s lineageScript) column(table, column string, present bool) {
-	s.query("SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS", lineageCount(present), table, column)
+	s.mock.ExpectQuery(`^SELECT DATABASE\(\)$`).
+		WillReturnRows(sqlmock.NewRows([]string{"DATABASE()"}).AddRow("testdb"))
+	s.showTable(table, true)
+	rows := sqlmock.NewRows([]string{"Field", "Type", "Null", "Key", "Default", "Extra"}).
+		AddRow("zz_other_column", "int", "YES", "", nil, "")
+	if present {
+		rows.AddRow(column, "varchar(255)", "YES", "", nil, "")
+	}
+	s.mock.ExpectQuery("^SHOW COLUMNS FROM " + table + "$").WillReturnRows(rows)
 }
 
 func (s lineageScript) index(table, index string, present bool) {

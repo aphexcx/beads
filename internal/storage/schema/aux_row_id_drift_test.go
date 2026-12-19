@@ -159,11 +159,11 @@ func TestRekeyAuxRowIDsSkipsDriftedTable(t *testing.T) {
 	expectAuxRekeyState(mock, false)
 	expectSetAuxRekeySentinel(mock)
 	// events carries the drift: its scan panics server-side.
-	expectColumnExists(mock, true)
+	expectColumnProbe(mock, "events", "id", true)
 	expectEventsSelect(mock).WillReturnError(driftErr)
 	// The remaining three tables still run.
-	for range auxRekeyTables[1:] {
-		expectColumnExists(mock, false)
+	for _, tb := range auxRekeyTables[1:] {
+		expectColumnProbeNoTable(mock, tb.name)
 	}
 	expectSetAuxRekeyDrifted(mock, "events")
 	expectClearAuxRekeySentinel(mock)
@@ -200,7 +200,7 @@ func TestRekeyAuxRowIDsSkipsDriftDuringRewrite(t *testing.T) {
 	expectIgnoredSentinelProbes(mock, true)
 	expectAuxRekeyState(mock, false)
 	expectSetAuxRekeySentinel(mock)
-	expectColumnExists(mock, true)
+	expectColumnProbe(mock, "events", "id", true)
 	// The scan succeeds — these are the readable-but-drifted rows — and the
 	// rewrite panics instead.
 	expectEventsSelect(mock).
@@ -210,8 +210,8 @@ func TestRekeyAuxRowIDsSkipsDriftDuringRewrite(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("UPDATE events SET id = ? WHERE id = ?")).
 		WithArgs(sqlmock.AnyArg(), "random-a").
 		WillReturnError(driftErr)
-	for range auxRekeyTables[1:] {
-		expectColumnExists(mock, false)
+	for _, tb := range auxRekeyTables[1:] {
+		expectColumnProbeNoTable(mock, tb.name)
 	}
 	expectSetAuxRekeyDrifted(mock, "events")
 	expectClearAuxRekeySentinel(mock)
@@ -290,10 +290,10 @@ func TestRekeyAuxRowIDsSkipsDolt26Drift(t *testing.T) {
 			expectIgnoredSentinelProbes(mock, true)
 			expectAuxRekeyState(mock, false)
 			expectSetAuxRekeySentinel(mock)
-			expectColumnExists(mock, true)
+			expectColumnProbe(mock, "events", "id", true)
 			tc.expect(mock)
-			for range auxRekeyTables[1:] {
-				expectColumnExists(mock, false)
+			for _, tb := range auxRekeyTables[1:] {
+				expectColumnProbeNoTable(mock, tb.name)
 			}
 			expectSetAuxRekeyDrifted(mock, "events")
 			expectClearAuxRekeySentinel(mock)
@@ -345,7 +345,7 @@ func TestRekeyAuxRowIDsAbortsOnNonDriftError(t *testing.T) {
 			expectIgnoredSentinelProbes(mock, true)
 			expectAuxRekeyState(mock, false)
 			expectSetAuxRekeySentinel(mock)
-			expectColumnExists(mock, true)
+			expectColumnProbe(mock, "events", "id", true)
 			expectEventsSelect(mock).WillReturnError(tc.scanErr)
 
 			_, err = rekeyAuxRowIDs(context.Background(), db, auxRekeyPassInitial.shippedMainVersion-1, auxRekeyPassInitial)
@@ -389,7 +389,7 @@ func TestRekeyAuxRowIDsResumesDriftedTableOnly(t *testing.T) {
 	expectSetAuxRekeySentinel(mock)
 	// Exactly one table probe: any second one is an unexpected call, which is
 	// what proves the other three are left alone.
-	expectColumnExists(mock, false)
+	expectColumnProbeNoTable(mock, "events")
 	expectClearAuxRekeyDrifted(mock)
 	expectClearAuxRekeySentinel(mock)
 
@@ -429,7 +429,7 @@ func TestRekeyAuxRowIDsResumeStaysScopedAfterCrash(t *testing.T) {
 	// Marker recorded AND sentinel set: a drift-resume that died partway.
 	expectAuxRekeyState(mock, true, "events")
 	expectSetAuxRekeySentinel(mock)
-	expectColumnExists(mock, false)
+	expectColumnProbeNoTable(mock, "events")
 	expectClearAuxRekeyDrifted(mock)
 	expectClearAuxRekeySentinel(mock)
 
@@ -557,7 +557,7 @@ func TestRekeyAuxRowIDsKeepsDriftRecordWhileUnrepaired(t *testing.T) {
 	expectIgnoredSentinelProbes(mock, true)
 	expectAuxRekeyState(mock, false, "events")
 	expectSetAuxRekeySentinel(mock)
-	expectColumnExists(mock, true)
+	expectColumnProbe(mock, "events", "id", true)
 	expectEventsSelect(mock).WillReturnError(driftErr)
 	expectSetAuxRekeyDrifted(mock, "events")
 	expectClearAuxRekeySentinel(mock)
