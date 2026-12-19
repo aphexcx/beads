@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/steveyegge/beads/internal/storage/dberrors"
 	"github.com/steveyegge/beads/internal/storage/depid"
 )
 
@@ -477,6 +478,21 @@ func orderDependencyRekeys(table string, candidates []depRekey, byCurrentID map[
 //     Field compared with strings.EqualFold. That also keeps '_' a literal
 //     character, as the count's '=' did, where LIKE would read it as a
 //     wildcard.
+//   - A table another connection drops between the listing and SHOW COLUMNS
+//     fails SHOW COLUMNS with Error 1146; that reads as absent, as the count
+//     answered.
+//
+// Two cases differ from the count. On a session whose database another
+// connection dropped, DATABASE() still names it and the listing fails with
+// Error 1049, where the count answered 0. That error is returned, on purpose:
+// every caller reaches this probe after reading a cursor table or migrating
+// on the same session, and a false would read as "the column is absent" on a
+// database that is gone (a lineage check would refuse a rewrite for a missing
+// fork column, and a re-key pass would skip the table). And on Dolt 2.6.0,
+// SHOW COLUMNS of a view commits an open transaction, so probing a view
+// inside one keeps writes a later rollback should drop, where the count did
+// not. Every caller probes a base table, and none probes inside a
+// transaction.
 //
 // Three cheap statements, none on information_schema, none failing on an
 // absent table. table and column are hardcoded identifiers from the migration
@@ -497,9 +513,19 @@ func columnExists(ctx context.Context, db DBConn, table, column string) (bool, e
 		return false, nil
 	}
 
-	//nolint:gosec // G202: table is a hardcoded identifier, never user input.
-	rows, err := db.QueryContext(ctx, "SHOW COLUMNS FROM "+table)
+	// The table is named as a quoted identifier, any backtick in it doubled,
+	// so the statement lists the one table the listing found, as the count's
+	// TABLE_NAME = ? matched it: unquoted, a reserved word or a name holding
+	// '%' or a backtick is a syntax error, and a.b names table b of database a.
+	//nolint:gosec // G202: table is quoted and escaped, and a hardcoded identifier.
+	rows, err := db.QueryContext(ctx, "SHOW COLUMNS FROM `"+strings.ReplaceAll(table, "`", "``")+"`")
 	if err != nil {
+		// Another connection dropped the table after the listing found it.
+		// The count answered 0 then, and showColumnExists reads the same
+		// error as absent.
+		if dberrors.IsTableNotExist(err) {
+			return false, nil
+		}
 		return false, fmt.Errorf("checking %s.%s: %w", table, column, err)
 	}
 	defer func() { _ = rows.Close() }()
