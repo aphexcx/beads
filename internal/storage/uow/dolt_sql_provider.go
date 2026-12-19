@@ -70,6 +70,10 @@ type doltSQLProvider struct {
 	// preview it still bootstraps and migrates normally — it only changes what
 	// happens when the migration gate REFUSES; see providerOptions.readOnly.
 	readOnly bool
+	// workingSetReconcile: the command that opened this provider commits the
+	// working set (bd dolt commit). A pending migration's refusals do not
+	// fail its open; see providerOptions.workingSetReconcile.
+	workingSetReconcile bool
 	// proxiedServerMode: the workspace that opened this provider is in
 	// proxied-server mode, so the commands the proxied front door refuses are
 	// off the table for its operator; see providerOptions.proxiedServerMode.
@@ -223,9 +227,15 @@ type providerOptions struct {
 	readOnly bool
 	// workingSetReconcile opens for a command that commits the working set
 	// rather than writing beads (bd dolt commit; the provider-side
-	// counterpart of dolt.Config.LenientOpen's commands). It changes nothing
-	// about the open itself. It exists so OpensForBeadWrites can tell such an
-	// open from one that writes beads.
+	// counterpart of dolt.Config.LenientOpen's commands). OpensForBeadWrites
+	// reads it to tell such an open from one that writes beads, and the open
+	// tolerates the refusals a pending migration raises, as LenientOpen does:
+	// the dirty-table refusal, whose documented recovery IS this commit
+	// (#4566); the migration-consent refusal; and the shared-store migration
+	// gate's refusal, which the commit's own open meets because the commit
+	// carries no consent. Without that the refusal's advice deadlocked on
+	// this front door: the commit's open refused before the commit
+	// could run. The migration still runs when nothing refuses it.
 	workingSetReconcile bool
 	// proxiedServerMode records that the WORKSPACE is in proxied-server mode,
 	// which this provider cannot infer: it is the single funnel for the
@@ -542,6 +552,9 @@ func (p *doltSQLProvider) initSchemaAttempt(ctx context.Context, database string
 		if p.readOnly && errors.Is(err, schema.ErrIgnoredCursorRestoreDeferred) && !schema.IsMigrationLockError(err) {
 			fmt.Fprintf(os.Stderr, "Warning: %v; continuing on the current schema with the saved cursor.\n", err)
 			return nil
+		}
+		if p.workingSetReconcile && warnWorkingSetReconcileRefusal(err, p.proxiedServerMode) {
+			return attachForWorkingSetReconcile(ctx, conn, database, err)
 		}
 		var gateErr *schema.RemoteMigrateGateError
 		if errors.As(err, &gateErr) {
@@ -1221,15 +1234,16 @@ func requireServerDoltVersion(ctx context.Context, q doltversion.RowQuerier, ep 
 func openAndInitSchema(ctx context.Context, network string, ep proxy.Endpoint, backend, database, rootUser, rootPassword, tlsConfigName string, teamServer bool, expectedProjectID string, opts providerOptions, resolver *proxyEndpointResolver) (UnitOfWorkProvider, error) {
 	newProvider := func(pool *sql.DB) *doltSQLProvider {
 		return &doltSQLProvider{
-			defaultBranch:     defaultBranch,
-			db:                pool,
-			serverEndpoint:    "tcp:" + ep.Address(),
-			teamServer:        teamServer,
-			expectedProjectID: expectedProjectID,
-			preview:           opts.preview,
-			readOnly:          opts.readOnly,
-			workspaceDir:      opts.workspaceDir,
-			proxiedServerMode: opts.proxiedServerMode,
+			defaultBranch:       defaultBranch,
+			db:                  pool,
+			serverEndpoint:      "tcp:" + ep.Address(),
+			teamServer:          teamServer,
+			expectedProjectID:   expectedProjectID,
+			preview:             opts.preview,
+			readOnly:            opts.readOnly,
+			workingSetReconcile: opts.workingSetReconcile,
+			workspaceDir:        opts.workspaceDir,
+			proxiedServerMode:   opts.proxiedServerMode,
 		}
 	}
 	// handOut gives the provider its resolver and arms it. It runs only once

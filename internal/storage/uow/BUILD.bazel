@@ -54,6 +54,7 @@ go_library(
         "uow.go",
         "version_reconciler.go",
         "wake_defers.go",
+        "working_set_reconcile_open.go",
         "workspace_config.go",
     ],
     importpath = "github.com/steveyegge/beads/internal/storage/uow",
@@ -193,6 +194,7 @@ go_test(
         "versioned_history_activation_cost_test.go",
         "versioned_read_contract_test.go",
         "wake_defers_workspace_test.go",
+        "working_set_reconcile_open_test.go",
         "workspace_config_contract_test.go",
     ],
     data = [

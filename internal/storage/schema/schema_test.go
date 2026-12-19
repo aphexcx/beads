@@ -79,51 +79,37 @@ func TestMigrateUpReturnsDirtyTablesErrorForPreExistingDirtyTable(t *testing.T) 
 	expectCursorRowProbe(mock, "ignored_schema_migrations", 22, 0)
 	expectNoV14UpmergeFingerprints(mock)
 
-	// MigrateUp re-asserts the canonical dolt_ignore patterns as the first
-	// write of the pass (GH#4378); the rows changed, so a scoped commit lands
-	// before the pass runs (#4566: the seed must not ride the per-step pass
-	// commits).
-	expectIgnorePatternSeed(mock, 42)
-	expectIgnoredCursorHealNoop(mock)
-
-	// The pass reads @@dolt_transaction_commit before its first write (#4470).
-	expectTransactionCommitRead(mock, 0)
-	// dirtyTables(ctx, db, false): `dependencies` has an uncommitted, unstaged
-	// change in the working set.
+	// The dirty-table guard is asked before the pass writes anything
+	// (refuseDirtyTablesBeforeWrites): committableDirtyTables reads
+	// `dependencies` with an uncommitted, unstaged change.
 	expectDirtyDoltStatusRow(mock, "dependencies", false)
-	// The seed changed rows, so it is committed scoped+labeled right after
-	// pre-existing tables are unstaged, before the planned fork-lineage
-	// rewrites (none here) are applied and before the dirty-table guards run.
-	mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_ADD('dolt_ignore')")).
-		WillReturnRows(sqlmock.NewRows([]string{"status"}))
-	mock.ExpectQuery(regexp.QuoteMeta("CALL DOLT_COMMIT('-m', 'schema: seed dolt_ignore patterns', '--skip-empty')")).
-		WillReturnRows(sqlmock.NewRows([]string{"hash"}))
-
-	// committableDirtyTables -> dirtyTables(ctx, db, true): same dirty state.
-	expectDirtyDoltStatusRow(mock, "dependencies", false)
-
-	// MigrateUp now captures the pre-pass main cursor up front (it drives the
-	// aux-rekey dirtyBefore exemption); v42 (behind latest) is read here.
+	// The store is under-seeded (no candidate pattern present), so the
+	// preflight reads the dirty set as the seed will leave it: one LIKE read
+	// per missing pattern, none of which matches `dependencies`. The seed's
+	// INSERTs themselves never run.
+	expectIgnoreSeedProbe(mock, 42, nil)
+	for _, pattern := range expectedIgnoreSeedCandidates(42) {
+		mock.ExpectQuery(regexp.QuoteMeta("SELECT s.table_name FROM dolt_status s WHERE s.table_name LIKE ?")).
+			WithArgs(pattern).
+			WillReturnRows(sqlmock.NewRows([]string{"table_name"}))
+	}
+	// No scratch copy from an interrupted ignored-cursor repair.
+	expectShowTable(mock, ignoredCursorUntrackTempTable, false)
+	// The main cursor as the (empty) rewrite plan leaves it: v42.
 	expectCursorProbe(mock, "schema_migrations", true)
 	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", 42)
-	// auxRekeyExemptTables reads the ignored cursor to see which passes' markers
-	// are pending, then each pass's clone-local re-key state. This mocked world
-	// has no ignored cursor table and no local_metadata, so every read stops at
-	// its existence probe and nothing aux is exempted — and `dependencies` is
-	// not an aux table anyway, so it stays in dirtyBefore.
+	// The ignored cursor: no table here, so its read stops at the probe.
 	expectCursorProbe(mock, "ignored_schema_migrations", false)
+	// auxRekeyExemptTablesFor reads each pass's clone-local re-key state. No
+	// local_metadata here, so every read stops at its existence probe and
+	// nothing aux is exempted — and `dependencies` is not an aux table anyway.
 	for range auxRekeyPasses {
 		mock.ExpectQuery(`SELECT COUNT\(\*\) FROM INFORMATION_SCHEMA\.TABLES`).
 			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	}
-
-	// pendingMigrationDirtyTables re-reads the current version and finds
-	// migration 0043 touches the dirty `dependencies` table.
-	expectCursorProbe(mock, "schema_migrations", true)
-	expectScalar(mock, "SELECT COALESCE(MAX(version), 0) FROM schema_migrations", "version", 42)
-	// The ignored series is intersected before either series migrates
-	// (#5816); with no ignored cursor table its read stops at the probe.
-	expectCursorProbe(mock, "ignored_schema_migrations", false)
+	// Migration 0043 touches `dependencies`: refused, with nothing written
+	// (no seed INSERT, no cursor heal, no @@dolt_transaction_commit read, no
+	// commit) — sqlmock fails the test on any statement not scripted here.
 
 	_, err = MigrateUp(context.Background(), db)
 	if err == nil {

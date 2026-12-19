@@ -5,9 +5,10 @@ import "strings"
 // DirtyTablesError is returned by MigrateUp when pending schema migrations,
 // from either the main or the ignored series, would alter committable tables
 // that already have uncommitted changes in the working set. Both series are
-// checked before any numbered migration or rekey runs, so that refusal
-// applies none of them (MigrateUp's seed and cursor-heal preparations may
-// already have run). The dependency re-key returns this type too, when it
+// checked before MigrateUp writes anything, so that refusal leaves the store
+// as it was: no dolt_ignore seed, no cursor heal, no unstaging, no cursor
+// rewrite, no migration (refuseDirtyTablesBeforeWrites). The dependency
+// re-key returns this type too, when it
 // would rewrite such a table, but its plan-time refusal comes after the main
 // series (each step committed) and the custom status and type backfill have
 // run. Dolt-ignored tables (wisps, wisp_comments, ...) are exempt: their rows

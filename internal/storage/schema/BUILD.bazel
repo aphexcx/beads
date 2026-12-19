@@ -11,6 +11,7 @@ go_library(
         "converged.go",
         "dep_id_backfill.go",
         "dirty_tables_error.go",
+        "dirty_tables_preflight.go",
         "events_preflip_seed.go",
         "fast_forward_consent.go",
         "fork_reconcile.go",

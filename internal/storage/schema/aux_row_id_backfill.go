@@ -213,6 +213,13 @@ func auxRekeyExemptTables(ctx context.Context, db DBConn, mainVersionBefore int,
 	if err != nil {
 		return nil, fmt.Errorf("reading pending ignored migrations: %w", err)
 	}
+	return auxRekeyExemptTablesFor(ctx, db, mainVersionBefore, pending, dirtyBefore)
+}
+
+// auxRekeyExemptTablesFor is auxRekeyExemptTables for a pending ignored list
+// the caller has already read (refuseDirtyTablesBeforeWrites projects it over
+// the planned fork-cursor rewrites).
+func auxRekeyExemptTablesFor(ctx context.Context, db DBConn, mainVersionBefore int, pending []int, dirtyBefore map[string]dirtyTableState) (map[string]bool, error) {
 	exempt := make(map[string]bool)
 	rewritten := make(map[string]bool)
 	for _, pass := range auxRekeyPasses {
