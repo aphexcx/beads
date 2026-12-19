@@ -482,7 +482,7 @@ func orderDependencyRekeys(table string, candidates []depRekey, byCurrentID map[
 //     fails SHOW COLUMNS with Error 1146; that reads as absent, as the count
 //     answered.
 //
-// Two cases differ from the count. On a session whose database another
+// Three cases differ from the count. On a session whose database another
 // connection dropped, DATABASE() still names it and the listing fails with
 // Error 1049, where the count answered 0. That error is returned, on purpose:
 // every caller reaches this probe after reading a cursor table or migrating
@@ -491,8 +491,10 @@ func orderDependencyRekeys(table string, candidates []depRekey, byCurrentID map[
 // fork column, and a re-key pass would skip the table). And on Dolt 2.6.0,
 // SHOW COLUMNS of a view commits an open transaction, so probing a view
 // inside one keeps writes a later rollback should drop, where the count did
-// not. Every caller probes a base table, and none probes inside a
-// transaction.
+// not. And a view whose base table was dropped stays in the listing while
+// SHOW COLUMNS of it fails with Error 1105; that error is returned, as every
+// SHOW COLUMNS error but 1146 is, where the count answered 0. Every caller
+// probes a base table, and none probes inside a transaction.
 //
 // Three cheap statements, none on information_schema, none failing on an
 // absent table. table and column are hardcoded identifiers from the migration
