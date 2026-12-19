@@ -17,7 +17,7 @@ import (
 	"github.com/steveyegge/beads/internal/testutil"
 )
 
-// The proxied-server leg of a refused migration on a dirty store (dy-b679n;
+// The proxied-server leg of a refused migration on a dirty store (from
 // the beads 15 upmerge reviews' row 33, the Neon read's probe 4b).
 //
 // The store is the fork's v73 store (main 73, ignored 29) on a shared

@@ -605,7 +605,7 @@ const eventsFlipVersion = 62
 // expectDirtyGuardRefusal is that refusal on this mocked store (the dirty
 // table is `events`, the cursor just below eventsFlipVersion). The guard
 // refuses in refuseDirtyTablesBeforeWrites, before the pass writes or
-// suspends anything (dy-b679n): no seed write, no cursor heal, no SET of
+// suspends anything: no seed write, no cursor heal, no SET of
 // dolt_transaction_commit. The late guard in migrateUpAfterReconcile is
 // scripted by expectDirtyGuardRefusalAtSetting.
 func expectDirtyGuardRefusal(t *testing.T, mock sqlmock.Sqlmock) {

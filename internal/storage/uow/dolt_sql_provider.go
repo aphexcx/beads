@@ -234,7 +234,7 @@ type providerOptions struct {
 	// (#4566); the migration-consent refusal; and the shared-store migration
 	// gate's refusal, which the commit's own open meets because the commit
 	// carries no consent. Without that the refusal's advice deadlocked on
-	// this front door (dy-b679n): the commit's open refused before the commit
+	// this front door: the commit's open refused before the commit
 	// could run. The migration still runs when nothing refuses it.
 	workingSetReconcile bool
 	// proxiedServerMode records that the WORKSPACE is in proxied-server mode,

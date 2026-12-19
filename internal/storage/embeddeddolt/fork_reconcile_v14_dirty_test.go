@@ -173,7 +173,7 @@ func TestV14UpmergeDirtyRowInAnUntouchedTableDoesNotRefuse(t *testing.T) {
 	}
 	ctx := context.Background()
 	f := openDirtyForkV73Fixture(t, ctx, func(f v14Fixture) {
-		f.exec("INSERT INTO config (`key`, value) VALUES ('kv.memory.dy-b679n', 'uncommitted')")
+		f.exec("INSERT INTO config (`key`, value) VALUES ('kv.memory.dirty-probe', 'uncommitted')")
 	})
 
 	if _, err := schema.MigrateUp(ctx, f.conn); err != nil {
@@ -181,6 +181,6 @@ func TestV14UpmergeDirtyRowInAnUntouchedTableDoesNotRefuse(t *testing.T) {
 	}
 	assertV14Reconciled(t, ctx, f)
 	assertScalar(t, ctx, f.conn, "SELECT COUNT(*) FROM dolt_status WHERE table_name = 'config' AND staged = false", 1)
-	assertScalar(t, ctx, f.conn, "SELECT COUNT(*) FROM config AS OF 'HEAD' WHERE `key` = 'kv.memory.dy-b679n'", 0)
-	assertScalar(t, ctx, f.conn, "SELECT COUNT(*) FROM config WHERE `key` = 'kv.memory.dy-b679n' AND value = 'uncommitted'", 1)
+	assertScalar(t, ctx, f.conn, "SELECT COUNT(*) FROM config AS OF 'HEAD' WHERE `key` = 'kv.memory.dirty-probe'", 0)
+	assertScalar(t, ctx, f.conn, "SELECT COUNT(*) FROM config WHERE `key` = 'kv.memory.dirty-probe' AND value = 'uncommitted'", 1)
 }

@@ -19,7 +19,7 @@ import (
 // lineage's v1.3.1 build left (main 73, ignored 29) the pass had committed its
 // seed and deleted cursor rows 70-73 and 25-29 before it refused, so a refused
 // `bd migrate schema` left the store between two schemas, its cursors reading
-// 66 and 24 (dy-b679n; the beads 15 upmerge reviews, row 33).
+// 66 and 24 (the beads 15 upmerge reviews, row 33).
 //
 // It reads the store as the preparations will leave it, without making them:
 //   - the committable dirty set as it reads once seedDoltIgnorePatterns has

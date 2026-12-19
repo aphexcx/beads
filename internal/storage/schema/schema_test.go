@@ -80,7 +80,7 @@ func TestMigrateUpReturnsDirtyTablesErrorForPreExistingDirtyTable(t *testing.T) 
 	expectNoV14UpmergeFingerprints(mock)
 
 	// The dirty-table guard is asked before the pass writes anything
-	// (refuseDirtyTablesBeforeWrites, dy-b679n): committableDirtyTables reads
+	// (refuseDirtyTablesBeforeWrites): committableDirtyTables reads
 	// `dependencies` with an uncommitted, unstaged change.
 	expectDirtyDoltStatusRow(mock, "dependencies", false)
 	// The store is under-seeded (no candidate pattern present), so the

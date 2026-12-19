@@ -27,7 +27,7 @@ import (
 // and the forward-drift refusal (a database ahead of this binary) is not
 // among these. Before, this provider tolerated none of them, so on a
 // proxied-server workspace the refusal's advice could not be followed: the
-// commit's open refused, and the store stayed dirty and behind (dy-b679n).
+// commit's open refused, and the store stayed dirty and behind.
 //
 // It and migrateSchemaCommand are free functions, not provider methods, for
 // readThroughRefusedMigration's reason: the parity test that enumerates
