@@ -82,6 +82,13 @@ func TestColumnExistsProbesTheOneTable(t *testing.T) {
 			want:  false,
 		},
 		{
+			// The listing is read with '=' too: a table only a '_' wildcard
+			// would match is absent, so SHOW COLUMNS is never sent.
+			name: "table lookalike that only LIKE would match", table: "t_a_b", column: "c",
+			steps: []step{database("beads"), tables("txaxb")},
+			want:  false,
+		},
+		{
 			name: "table listed in another letter case", table: "issues", column: "id",
 			steps: []step{database("beads"), tables("ISSUES"), columns("`issues`", "id")},
 			want:  true,
