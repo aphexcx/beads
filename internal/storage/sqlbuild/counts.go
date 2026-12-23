@@ -1,6 +1,9 @@
 package sqlbuild
 
-import "fmt"
+import (
+	"encoding/json"
+	"fmt"
+)
 
 // ReadyWorkIssueColumns is IssueSelectColumns qualified with the "i." alias
 // used by the counts mega-query. The lease overlay columns keep their own
@@ -80,12 +83,12 @@ func (h CountsHydration) IssueColumns() string {
 //     returned args slice is nil.
 //
 //   - By-IDs form (ids non-empty): whereSQL/orderBySQL/limitSQL are ignored and
-//     the driver AND every count subquery are constrained to ids. This keeps
-//     each subquery from scanning its whole side table and, crucially, keeps
-//     the reverse-blocker rc self-join — whose COALESCE(...) key the pure-Go
-//     GMS analyzer cannot auto-index — from re-scanning its full materialization
-//     once per driver row. The returned args are the ids repeated once per
-//     injection point, in left-to-right placeholder order.
+//     the driver AND every count subquery join a deduplicated JSON_TABLE of ids
+//     with explicit LOOKUP_JOIN hints (and split reverse blockers across the
+//     three indexed target columns). This avoids whole-table side scans and
+//     Dolt's super-linear IN-list range-building cost. The returned args carry
+//     one JSON string per JSON_TABLE join site in left-to-right placeholder
+//     order.
 //
 // The by-IDs form is result-identical to the predicate form over the same set
 // of surviving rows: each per-issue count is a function of the whole dependency
@@ -130,33 +133,20 @@ func (h CountsHydration) IssueColumns() string {
 //
 // hyd selects which aggregates are computed at all; see CountsHydration.
 func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, limitSQL string, includeWispReverseDeps bool, hyd CountsHydration) (string, []any) {
-	byIDs := len(ids) > 0
-	inSQL, idArgs := InPlaceholders(ids)
-
-	// Per-subquery id constraints. Empty strings in the predicate form leave the
-	// projection unchanged; in the by-IDs form they push the page down so no
-	// subquery aggregates more than the page's worth of rows.
-	var labelWhere, depBlocksExtra, rcDepExtra, rcWispExtra, ccWhere, pcExtra, depWhere string
-	if byIDs {
-		labelWhere = fmt.Sprintf("WHERE issue_id IN (%s)", inSQL)
-		depBlocksExtra = fmt.Sprintf(" AND issue_id IN (%s)", inSQL)
-		rcDepExtra = fmt.Sprintf(" AND %s IN (%s)", DepTargetExpr, inSQL)
-		rcWispExtra = fmt.Sprintf(" AND %s IN (%s)", DepTargetExpr, inSQL)
-		ccWhere = fmt.Sprintf("WHERE issue_id IN (%s)", inSQL)
-		pcExtra = fmt.Sprintf(" AND issue_id IN (%s)", inSQL)
-		depWhere = fmt.Sprintf("WHERE issue_id IN (%s)", inSQL)
+	if len(ids) > 0 {
+		return searchCountsByIDsSQL(tables, ids, includeWispReverseDeps, hyd)
 	}
 
 	reverseBlockerSelect := fmt.Sprintf(`
 				SELECT %s AS dep_id
-				FROM dependencies WHERE type = 'blocks'%s
-	`, DepTargetExpr, rcDepExtra)
+				FROM dependencies WHERE type = 'blocks'
+	`, DepTargetExpr)
 	if includeWispReverseDeps {
 		reverseBlockerSelect += fmt.Sprintf(`
 				UNION ALL
 				SELECT %s AS dep_id
-				FROM wisp_dependencies WHERE type = 'blocks'%s
-		`, DepTargetExpr, rcWispExtra)
+				FROM wisp_dependencies WHERE type = 'blocks'
+	`, DepTargetExpr)
 	}
 
 	labelsSelect := "l.labels_json AS labels_json"
@@ -164,9 +154,8 @@ func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, li
 		LEFT JOIN (
 			SELECT issue_id, JSON_ARRAYAGG(label) AS labels_json
 			FROM %s
-			%s
 			GROUP BY issue_id
-		) l ON l.issue_id = i.id`, tables.Labels, labelWhere)
+		) l ON l.issue_id = i.id`, tables.Labels)
 	if hyd.SkipLabels {
 		labelsSelect = "NULL AS labels_json"
 		labelsJoin = ""
@@ -179,7 +168,7 @@ func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, li
 		LEFT JOIN (
 			SELECT issue_id, COUNT(*) AS cnt
 			FROM %s
-			WHERE type = 'blocks'%s
+			WHERE type = 'blocks'
 			GROUP BY issue_id
 		) dc ON dc.issue_id = i.id
 		LEFT JOIN (
@@ -190,12 +179,11 @@ func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, li
 		LEFT JOIN (
 			SELECT issue_id, COUNT(*) AS cnt
 			FROM %s
-			%s
 			GROUP BY issue_id
 		) cc ON cc.issue_id = i.id`,
-		tables.Dependencies, depBlocksExtra,
+		tables.Dependencies,
 		reverseBlockerSelect,
-		tables.Comments, ccWhere)
+		tables.Comments)
 	if hyd.SkipCounts {
 		// Constants in the same three positions: the scan reads these columns
 		// by index, and the rc join above is the one the embedded engine
@@ -208,11 +196,10 @@ func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, li
 
 	// Predicate form with a filter: whereSQL filters the main table inside a
 	// derived table so the aggregate joins drive off the already-narrowed set;
-	// ORDER BY and LIMIT stay outer, after the joins. Everything else — empty
-	// whereSQL (nothing to push down) and the by-IDs form (subqueries already
-	// id-constrained) — keeps the plain driver.
+	// ORDER BY and LIMIT stay outer, after the joins. Empty whereSQL keeps the
+	// plain driver.
 	driverSQL := fmt.Sprintf("%s i", tables.Main)
-	if !byIDs && whereSQL != "" {
+	if whereSQL != "" {
 		driverSQL = fmt.Sprintf(`(
 			SELECT i.*
 			FROM %s i
@@ -220,9 +207,6 @@ func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, li
 		) i`, tables.Main, whereSQL)
 	}
 	outerClause := fmt.Sprintf("%s\n\t\t%s", orderBySQL, limitSQL)
-	if byIDs {
-		outerClause = fmt.Sprintf("WHERE i.id IN (%s)", inSQL)
-	}
 
 	sqlText := fmt.Sprintf(`
 		SELECT %s,
@@ -238,13 +222,12 @@ func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, li
 			SELECT issue_id,
 			       MIN(%s) AS parent_id
 			FROM %s
-			WHERE type = 'parent-child'%s
+			WHERE type = 'parent-child'
 			GROUP BY issue_id
 		) pc ON pc.issue_id = i.id
 		LEFT JOIN (
 			SELECT issue_id, JSON_ARRAYAGG(%s) AS deps_json
 			FROM %s
-			%s
 			GROUP BY issue_id
 		) d ON d.issue_id = i.id
 		%s
@@ -256,32 +239,158 @@ func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, li
 		LeaseJoin("i"),
 		labelsJoin,
 		countsJoins,
-		DepTargetExpr, tables.Dependencies, pcExtra,
-		DepJSONObject, tables.Dependencies, depWhere,
+		DepTargetExpr, tables.Dependencies,
+		DepJSONObject, tables.Dependencies,
 		outerClause,
 	)
 
-	if !byIDs {
-		return sqlText, nil
+	return sqlText, nil
+}
+
+// idListJSONTable expands a deduplicated JSON string array parameter into a
+// single-column virtual table with alias jt and non-colliding column _bid.
+// Driving each hydration lookup from JSON_TABLE with explicit LOOKUP_JOIN hints
+// avoids Dolt/go-mysql-server's super-linear IN-list range-building cost while
+// executing pure indexed lookups against main, leases, labels, dependencies,
+// and comments.
+const idListJSONTable = `JSON_TABLE(?, '$[*]' COLUMNS (_bid VARCHAR(255) PATH '$')) jt`
+
+func encodeIDListJSON(ids []string) string {
+	unique := make([]string, 0, len(ids))
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		unique = append(unique, id)
+	}
+	b, err := json.Marshal(unique)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+func searchCountsByIDsSQL(tables FilterTables, ids []string, includeWispReverseDeps bool, hyd CountsHydration) (string, []any) {
+	idsJSON := encodeIDListJSON(ids)
+
+	labelsSelect := "l.labels_json AS labels_json"
+	labelsJoin := fmt.Sprintf(`
+		LEFT JOIN (
+			SELECT /*+ JOIN_ORDER(jt, l) LOOKUP_JOIN(jt, l) */ l.issue_id, JSON_ARRAYAGG(l.label) AS labels_json
+			FROM %s
+			JOIN %s l ON l.issue_id = jt._bid
+			GROUP BY l.issue_id
+		) l ON l.issue_id = i.id`, idListJSONTable, tables.Labels)
+	if hyd.SkipLabels {
+		labelsSelect = "NULL AS labels_json"
+		labelsJoin = ""
 	}
 
-	// args follow the placeholder order in sqlText: labels join (unless
-	// skipped), dc, rc dependencies branch, rc wisp branch (if any), cc (all
-	// four unless the counts are skipped), pc, d, then the driver.
-	args := make([]any, 0, len(idArgs)*8)
+	reverseBlockerSelect := buildReverseBlockerJSONTableSelect("dependencies")
+	if includeWispReverseDeps {
+		reverseBlockerSelect += "\n\t\t\t\tUNION ALL" + buildReverseBlockerJSONTableSelect("wisp_dependencies")
+	}
+
+	countsSelect := `COALESCE(d.dep_cnt, 0) AS dep_count,
+			COALESCE(rc.cnt, 0) AS rdep_count,
+			COALESCE(cc.cnt, 0) AS comment_count`
+	countsJoins := fmt.Sprintf(`
+		LEFT JOIN (
+			SELECT dep_id, COUNT(*) AS cnt FROM (
+				%s
+			) all_blockers GROUP BY dep_id
+		) rc ON rc.dep_id = i.id
+		LEFT JOIN (
+			SELECT /*+ JOIN_ORDER(jt, c) LOOKUP_JOIN(jt, c) */ c.issue_id, COUNT(*) AS cnt
+			FROM %s
+			JOIN %s c ON c.issue_id = jt._bid
+			GROUP BY c.issue_id
+		) cc ON cc.issue_id = i.id`,
+		reverseBlockerSelect,
+		idListJSONTable, tables.Comments)
+	if hyd.SkipCounts {
+		countsSelect = `0 AS dep_count,
+			0 AS rdep_count,
+			0 AS comment_count`
+		countsJoins = ""
+	}
+
+	// Combine outgoing blocks count (dep_cnt), parent_id, and full deps_json
+	// into a single LookupJoin over tables.Dependencies keyed on issue_id.
+	// Avoiding a WHERE type = 'parent-child' filter prevents GMS from choosing
+	// the non-selective idx_wisp_dep_type index instead of issue_id.
+	sqlText := fmt.Sprintf(`
+		SELECT /*+ JOIN_ORDER(jt, i) LOOKUP_JOIN(jt, i) LOOKUP_JOIN(i, leases) */ %s,
+			%s,
+			%s,
+			d.parent_id      AS parent_id,
+			d.deps_json      AS deps_json
+		FROM %s
+		JOIN %s i ON i.id = jt._bid
+		%s
+		%s
+		%s
+		LEFT JOIN (
+			SELECT /*+ JOIN_ORDER(jt, d) LOOKUP_JOIN(jt, d) */ d.issue_id,
+			       COUNT(CASE WHEN d.type = 'blocks' THEN 1 END) AS dep_cnt,
+			       MIN(CASE WHEN d.type = 'parent-child' THEN COALESCE(d.depends_on_issue_id, d.depends_on_wisp_id, d.depends_on_external) END) AS parent_id,
+			       JSON_ARRAYAGG(%s) AS deps_json
+			FROM %s
+			JOIN %s d ON d.issue_id = jt._bid
+			GROUP BY d.issue_id
+		) d ON d.issue_id = i.id
+	`,
+		hyd.IssueColumns(),
+		labelsSelect,
+		countsSelect,
+		idListJSONTable,
+		tables.Main,
+		LeaseJoin("i"),
+		labelsJoin,
+		countsJoins,
+		DepJSONObject,
+		idListJSONTable,
+		tables.Dependencies,
+	)
+
+	// args follow left-to-right placeholder order in sqlText:
+	// driver, labels (unless skipped), rc dependencies (3 arms) + rc wisp (3
+	// arms if included) + cc (all unless counts skipped), then combined d.
+	args := make([]any, 0, 10)
+	args = append(args, idsJSON) // driver
 	if !hyd.SkipLabels {
-		args = append(args, idArgs...)
+		args = append(args, idsJSON) // labels
 	}
 	if !hyd.SkipCounts {
-		args = append(args, idArgs...) // dc
-		args = append(args, idArgs...) // rc dependencies
+		args = append(args, idsJSON, idsJSON, idsJSON) // rc dependencies (3 indexed arms)
 		if includeWispReverseDeps {
-			args = append(args, idArgs...) // rc wisp_dependencies
+			args = append(args, idsJSON, idsJSON, idsJSON) // rc wisp_dependencies (3 indexed arms)
 		}
-		args = append(args, idArgs...) // cc
+		args = append(args, idsJSON) // cc
 	}
-	args = append(args, idArgs...) // pc
-	args = append(args, idArgs...) // d
-	args = append(args, idArgs...) // driver
+	args = append(args, idsJSON) // combined d (dep_cnt, parent_id, deps_json)
 	return sqlText, args
+}
+
+// buildReverseBlockerJSONTableSelect renders the reverse-blocker arms for one
+// dependency table in the by-IDs form. Splitting COALESCE(depends_on_issue_id,
+// depends_on_wisp_id, depends_on_external) into three mutually exclusive
+// indexed LookupJoin arms (matching COALESCE precedence via IS NULL guards)
+// lets Dolt seek [type, depends_on_*] instead of scanning every 'blocks' row.
+func buildReverseBlockerJSONTableSelect(depTable string) string {
+	return fmt.Sprintf(`
+				SELECT /*+ JOIN_ORDER(jt, d) LOOKUP_JOIN(jt, d) */ d.depends_on_issue_id AS dep_id
+				FROM %s
+				JOIN %s d ON d.type = 'blocks' AND d.depends_on_issue_id = jt._bid
+				UNION ALL
+				SELECT /*+ JOIN_ORDER(jt, d) LOOKUP_JOIN(jt, d) */ d.depends_on_wisp_id AS dep_id
+				FROM %s
+				JOIN %s d ON d.type = 'blocks' AND d.depends_on_issue_id IS NULL AND d.depends_on_wisp_id = jt._bid
+				UNION ALL
+				SELECT /*+ JOIN_ORDER(jt, d) LOOKUP_JOIN(jt, d) */ d.depends_on_external AS dep_id
+				FROM %s
+				JOIN %s d ON d.type = 'blocks' AND d.depends_on_issue_id IS NULL AND d.depends_on_wisp_id IS NULL AND d.depends_on_external = jt._bid
+	`, idListJSONTable, depTable, idListJSONTable, depTable, idListJSONTable, depTable)
 }

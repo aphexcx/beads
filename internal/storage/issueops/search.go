@@ -474,10 +474,7 @@ func searchTableInTxT[T any](ctx context.Context, tx DBTX, query string, filter 
 		limitSQL = fmt.Sprintf(" LIMIT %d", eff)
 	}
 
-	selectKeyword := "SELECT "
-	if plan.Distinct {
-		selectKeyword = "SELECT DISTINCT "
-	}
+	selectKeyword := plan.SelectKeyword()
 	fromSQL := plan.FromSQL
 	if proj.joinLeases {
 		fromSQL += " " + sqlbuild.LeaseJoin(tables.Main)

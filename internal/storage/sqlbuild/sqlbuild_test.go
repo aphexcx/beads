@@ -579,31 +579,47 @@ func TestSearchCountsSQLShape(t *testing.T) {
 		t.Error("counts SQL must project NULL labels_json when skipLabels is set")
 	}
 
-	// By-IDs form: driver and every subquery are constrained to the ids, and the
-	// arg count matches the placeholder injection points (labels, dc, rc-deps,
-	// rc-wisp, cc, pc, d, driver = 8 for the wisp family with labels).
-	byIDs, idArgs := SearchCountsSQL(WispsFilterTables, []string{"a", "b"}, "", "", "", true, CountsHydration{})
-	if !strings.Contains(byIDs, "WHERE i.id IN (?,?)") {
-		t.Errorf("by-IDs counts SQL missing driver id filter:\n%s", byIDs)
+	// By-IDs form: driver and every subquery drive from a deduplicated
+	// JSON_TABLE with LOOKUP_JOIN hints, binding one JSON array parameter per
+	// join site: driver, labels, rc-deps (3 indexed arms), rc-wisp (3 indexed
+	// arms), cc, and combined d = 10 placeholders total.
+	byIDs, idArgs := SearchCountsSQL(WispsFilterTables, []string{"a", "b", "a"}, "", "", "", true, CountsHydration{})
+	for _, want := range []string{
+		"LOOKUP_JOIN(jt, i) LOOKUP_JOIN(i, leases)",
+		"JOIN wisps i ON i.id = jt._bid",
+		"d.type = 'blocks' AND d.depends_on_issue_id = jt._bid",
+		"d.type = 'blocks' AND d.depends_on_issue_id IS NULL AND d.depends_on_wisp_id = jt._bid",
+		"d.type = 'blocks' AND d.depends_on_issue_id IS NULL AND d.depends_on_wisp_id IS NULL AND d.depends_on_external = jt._bid",
+		"JOIN wisp_dependencies d ON d.issue_id = jt._bid",
+	} {
+		if !strings.Contains(byIDs, want) {
+			t.Errorf("by-IDs counts SQL missing %q:\n%s", want, byIDs)
+		}
 	}
-	// The by-IDs form keeps the plain "FROM wisps i" driver: its subqueries are
-	// already id-constrained, so there is no join-then-filter blowup to avoid and
-	// no reason to interpose a derived table.
 	if strings.Contains(byIDs, "SELECT i.*") {
-		t.Errorf("by-IDs counts SQL must keep the plain driver, not a derived table:\n%s", byIDs)
+		t.Errorf("by-IDs counts SQL must not wrap main table in derived SELECT i.*:\n%s", byIDs)
 	}
 	if strings.Contains(byIDs, "ORDER BY") || strings.Contains(byIDs, "LIMIT") {
 		t.Error("by-IDs counts SQL must not carry ORDER BY / LIMIT (order restored in Go)")
 	}
-	if len(idArgs) != 8*2 {
-		t.Errorf("by-IDs args = %d, want %d", len(idArgs), 8*2)
+	if strings.Contains(byIDs, DepTargetExpr+" IN (") {
+		t.Errorf("by-IDs reverse-blocker subquery must use indexed target columns instead of COALESCE IN:\n%s", byIDs)
+	}
+	if len(idArgs) != 10 {
+		t.Errorf("by-IDs args = %d, want 10", len(idArgs))
+	}
+	if got := strings.Count(byIDs, "?"); got != len(idArgs) {
+		t.Errorf("by-IDs placeholder count = %d, args = %d", got, len(idArgs))
+	}
+	if idArgs[0] != `["a","b"]` {
+		t.Errorf("by-IDs JSON arg = %v, want deduplicated %q", idArgs[0], `["a","b"]`)
 	}
 
 	// skipLabels drops the labels point and !includeWispReverseDeps drops the
-	// rc-wisp point, leaving 6 injection points (dc, rc-deps, cc, pc, d, driver).
-	_, idArgsNoLabels := SearchCountsSQL(IssuesFilterTables, []string{"a", "b"}, "", "", "", false, CountsHydration{SkipLabels: true})
-	if len(idArgsNoLabels) != 6*2 {
-		t.Errorf("by-IDs args (skipLabels, no wisp deps) = %d, want %d", len(idArgsNoLabels), 6*2)
+	// 3 rc-wisp points, leaving 6 injection points (driver, 3 rc-deps, cc, d).
+	noLabelsByIDs, idArgsNoLabels := SearchCountsSQL(IssuesFilterTables, []string{"a", "b"}, "", "", "", false, CountsHydration{SkipLabels: true})
+	if len(idArgsNoLabels) != 6 || strings.Count(noLabelsByIDs, "?") != 6 {
+		t.Errorf("by-IDs args (skipLabels, no wisp deps) = %d (placeholders %d), want 6", len(idArgsNoLabels), strings.Count(noLabelsByIDs, "?"))
 	}
 
 	// SkipCounts drops the three cardinality joins and projects constants in
@@ -625,16 +641,15 @@ func TestSearchCountsSQLShape(t *testing.T) {
 		t.Error("SkipCounts must not drop the labels join")
 	}
 
-	// By-IDs: SkipCounts removes the dc, rc-deps, rc-wisp and cc injection
-	// points, leaving labels, pc, d and the driver.
-	_, idArgsNoCounts := SearchCountsSQL(WispsFilterTables, []string{"a", "b"}, "", "", "", true, CountsHydration{SkipCounts: true})
-	if len(idArgsNoCounts) != 4*2 {
-		t.Errorf("by-IDs args (skipCounts) = %d, want %d", len(idArgsNoCounts), 4*2)
+	// By-IDs: SkipCounts removes rc and cc injection points, leaving driver, labels, and d (3).
+	noCountsByIDs, idArgsNoCounts := SearchCountsSQL(WispsFilterTables, []string{"a", "b"}, "", "", "", true, CountsHydration{SkipCounts: true})
+	if len(idArgsNoCounts) != 3 || strings.Count(noCountsByIDs, "?") != 3 {
+		t.Errorf("by-IDs args (skipCounts) = %d (placeholders %d), want 3", len(idArgsNoCounts), strings.Count(noCountsByIDs, "?"))
 	}
-	// Both opt-outs together leave pc, d and the driver.
-	_, idArgsNeither := SearchCountsSQL(WispsFilterTables, []string{"a", "b"}, "", "", "", true, CountsHydration{SkipLabels: true, SkipCounts: true})
-	if len(idArgsNeither) != 3*2 {
-		t.Errorf("by-IDs args (skipLabels+skipCounts) = %d, want %d", len(idArgsNeither), 3*2)
+	// Both opt-outs together leave driver and d (2).
+	neitherByIDs, idArgsNeither := SearchCountsSQL(WispsFilterTables, []string{"a", "b"}, "", "", "", true, CountsHydration{SkipLabels: true, SkipCounts: true})
+	if len(idArgsNeither) != 2 || strings.Count(neitherByIDs, "?") != 2 {
+		t.Errorf("by-IDs args (skipLabels+skipCounts) = %d (placeholders %d), want 2", len(idArgsNeither), strings.Count(neitherByIDs, "?"))
 	}
 }
 

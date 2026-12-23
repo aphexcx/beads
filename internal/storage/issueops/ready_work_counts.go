@@ -173,25 +173,12 @@ func finishReadyWorkWithCounts(items []*types.IssueWithCounts, filter types.Work
 // runReadyCountsInTx renders the ready-work counts mega-query for one table
 // family, pushing the page down when the caller bounded it.
 //
-// For a bounded page (limit > 0) it first resolves the ≤limit ready IDs with the
-// cheap indexed ID query (the same SELECT id … the non-counts GetReadyWork path
-// uses), then hydrates the counts constrained to exactly those IDs. This is what
-// de-quadratics the query: the reverse-blocker subquery rc joins on
-// COALESCE(depends_on_issue_id, …), an expression the pure-Go GMS analyzer
-// cannot auto-index, so the planner re-scans rc's whole materialization once per
-// driver row. Bounding the driver to the page turns that O(candidates × blockers)
-// scan into O(page × blockers). Each per-issue count is a function of the full
-// dependency graph, not of the candidate set, so constraining the driver leaves
-// every emitted count byte-identical to the unbounded mega-query; the page is
-// the same top-N the ORDER BY … LIMIT selected because the ready order ends in a
-// unique `id` tiebreak.
-//
-// The page IDs are chunked into sqlbuild.QueryBatchSize batches so a large page
-// stays within every backend's per-statement placeholder limit (the by-IDs form
-// binds the page up to eight times) without falling back to the quadratic query.
-//
-// For limit <= 0 (unbounded) there is no page to push down, so it runs the
-// predicate-form mega-query unchanged.
+// Both bounded (limit > 0) and unbounded (limit <= 0) queries run two-phase:
+// first resolve matching ready IDs with the narrow indexed ID query (driving
+// from the label index when label filters are present), then hydrate counts
+// constrained to those matched IDs via hydrateSearchCountsByIDsInTx (chunked
+// into sqlbuild.CountsHydrationBatchSize JSON_TABLE batches). Never runs a
+// whole-table GROUP BY over labels/dependencies/comments for a filtered list.
 //
 // withTotal (bounded pages only) also returns the number of rows the family's
 // ready predicate admits, as a window count over the same ID query:
@@ -208,20 +195,17 @@ func finishReadyWorkWithCounts(items []*types.IssueWithCounts, filter types.Work
 // SkipLabels and SkipCounts are not carried onto the ReadyFlag arm.
 //
 //nolint:gosec // G201: whereSQL/orderBySQL/limitSQL are hardcoded fragments; user input rides ? placeholders.
-func runReadyCountsInTx(ctx context.Context, tx DBTX, tables FilterTables, limit int, preds *readyWorkPredicates, includeWispReverseDeps bool, hyd sqlbuild.CountsHydration, withTotal bool) ([]*types.IssueWithCounts, int, error) {
-	if limit <= 0 {
-		out, err := runSearchQueryInTx(ctx, tx, tables, preds.whereSQL, preds.orderBySQL, preds.limitSQL, preds.args, includeWispReverseDeps, hyd)
-		return out, len(out), err
-	}
-
+func runReadyCountsInTx(ctx context.Context, tx DBTX, tables FilterTables, _ int, preds *readyWorkPredicates, includeWispReverseDeps bool, hyd sqlbuild.CountsHydration, withTotal bool) ([]*types.IssueWithCounts, int, error) {
 	var pageIDs []string
 	var total int
 	var err error
 	if withTotal {
-		idQuery := fmt.Sprintf("SELECT id, COUNT(*) OVER () FROM %s %s %s %s", tables.Main, preds.whereSQL, preds.orderBySQL, preds.limitSQL)
+		idQuery := fmt.Sprintf("%sid, COUNT(*) OVER () FROM %s %s %s %s",
+			preds.selectKeyword, preds.fromSQL, preds.whereSQL, preds.orderBySQL, preds.limitSQL)
 		pageIDs, total, err = queryReadyIDPageWithTotal(ctx, tx, idQuery, preds.args)
 	} else {
-		idQuery := fmt.Sprintf("SELECT id FROM %s %s %s %s", tables.Main, preds.whereSQL, preds.orderBySQL, preds.limitSQL)
+		idQuery := fmt.Sprintf("%sid FROM %s %s %s %s",
+			preds.selectKeyword, preds.fromSQL, preds.whereSQL, preds.orderBySQL, preds.limitSQL)
 		pageIDs, err = queryReadyIssueIDPage(ctx, tx, idQuery, preds.args)
 		total = len(pageIDs)
 	}
@@ -232,33 +216,9 @@ func runReadyCountsInTx(ctx context.Context, tx DBTX, tables FilterTables, limit
 		return nil, 0, nil
 	}
 
-	// Hydrate the counts for the resolved page, chunking the IN-list. The page
-	// IDs are already distinct, so a per-chunk scan needs no cross-chunk dedup.
-	byID := make(map[string]*types.IssueWithCounts, len(pageIDs))
-	for start := 0; start < len(pageIDs); start += sqlbuild.QueryBatchSize {
-		end := start + sqlbuild.QueryBatchSize
-		if end > len(pageIDs) {
-			end = len(pageIDs)
-		}
-		countsSQL, idArgs := sqlbuild.SearchCountsSQL(tables, pageIDs[start:end], "", "", "", includeWispReverseDeps, hyd)
-		rows, scanErr := scanCountsRowsInTx(ctx, tx, tables.Main, countsSQL, idArgs, hyd)
-		if scanErr != nil {
-			return nil, 0, scanErr
-		}
-		for _, r := range rows {
-			if r != nil && r.Issue != nil {
-				byID[r.Issue.ID] = r
-			}
-		}
-	}
-
-	// Restore the ready order the ID query already computed so the result stays
-	// identical to the unbounded mega-query's ORDER BY … LIMIT.
-	ordered := make([]*types.IssueWithCounts, 0, len(pageIDs))
-	for _, id := range pageIDs {
-		if r, ok := byID[id]; ok {
-			ordered = append(ordered, r)
-		}
+	ordered, err := hydrateSearchCountsByIDsInTx(ctx, tx, tables, pageIDs, includeWispReverseDeps, hyd)
+	if err != nil {
+		return nil, 0, err
 	}
 	return ordered, total, nil
 }
@@ -319,7 +279,7 @@ func CountReadyWorkInTx(ctx context.Context, tx DBTX, filter types.WorkFilter) (
 	// Mirror GetReadyWorkWithCountsInTx's wisp gating: an empty/missing wisps
 	// table or absent wisp_dependencies means the ready set is issues-only.
 	if !probe.readsWisps() {
-		issueCount, err := countReadyPredicateInTx(ctx, tx, "issues", issuePreds.whereSQL, issuePreds.whereArgs)
+		issueCount, err := countReadyPredicateInTx(ctx, tx, issuePreds)
 		if err != nil {
 			return 0, fmt.Errorf("count ready work: issues: %w", err)
 		}
@@ -340,7 +300,7 @@ func CountReadyWorkInTx(ctx context.Context, tx DBTX, filter types.WorkFilter) (
 		}
 		// A wisp plane the database may legitimately lack: issues-only, and
 		// the issues count has to be taken on its own.
-		issueCount, err = countReadyPredicateInTx(ctx, tx, "issues", issuePreds.whereSQL, issuePreds.whereArgs)
+		issueCount, err = countReadyPredicateInTx(ctx, tx, issuePreds)
 		if err != nil {
 			return 0, fmt.Errorf("count ready work: issues: %w", err)
 		}
@@ -363,7 +323,9 @@ func CountReadyWorkInTx(ctx context.Context, tx DBTX, filter types.WorkFilter) (
 //
 //nolint:gosec // G201: whereSQL fragments are hardcoded; user input rides ? placeholders.
 func countReadyFamiliesInTx(ctx context.Context, tx DBTX, issuePreds, wispPreds *readyWorkPredicates) (int, int, error) {
-	q := fmt.Sprintf("SELECT (SELECT COUNT(*) FROM issues %s), (SELECT COUNT(*) FROM wisps %s)", issuePreds.whereSQL, wispPreds.whereSQL)
+	q := fmt.Sprintf("SELECT (%sCOUNT(*) FROM %s %s), (%sCOUNT(*) FROM %s %s)",
+		issuePreds.selectKeyword, issuePreds.fromSQL, issuePreds.whereSQL,
+		wispPreds.selectKeyword, wispPreds.fromSQL, wispPreds.whereSQL)
 	args := make([]interface{}, 0, len(issuePreds.whereArgs)+len(wispPreds.whereArgs))
 	args = append(args, issuePreds.whereArgs...)
 	args = append(args, wispPreds.whereArgs...)
@@ -379,9 +341,9 @@ func countReadyFamiliesInTx(ctx context.Context, tx DBTX, issuePreds, wispPreds 
 // only its placeholders (no ORDER BY params).
 //
 //nolint:gosec // G201: whereSQL is hardcoded fragments; user input rides ? placeholders.
-func countReadyPredicateInTx(ctx context.Context, tx DBTX, table, whereSQL string, whereArgs []interface{}) (int, error) {
+func countReadyPredicateInTx(ctx context.Context, tx DBTX, preds *readyWorkPredicates) (int, error) {
 	var n int
-	if err := tx.QueryRowContext(ctx, fmt.Sprintf("SELECT COUNT(*) FROM %s %s", table, whereSQL), whereArgs...).Scan(&n); err != nil {
+	if err := tx.QueryRowContext(ctx, fmt.Sprintf("%sCOUNT(*) FROM %s %s", preds.selectKeyword, preds.fromSQL, preds.whereSQL), preds.whereArgs...).Scan(&n); err != nil {
 		return 0, err
 	}
 	return n, nil
@@ -393,7 +355,9 @@ func countReadyPredicateInTx(ctx context.Context, tx DBTX, table, whereSQL strin
 //
 //nolint:gosec // G201: whereSQL fragments are hardcoded; user input rides ? placeholders.
 func countReadyOverlapInTx(ctx context.Context, tx DBTX, issuePreds, wispPreds *readyWorkPredicates) (int, error) {
-	q := fmt.Sprintf("SELECT COUNT(*) FROM issues %s AND id IN (SELECT id FROM wisps %s)", issuePreds.whereSQL, wispPreds.whereSQL)
+	q := fmt.Sprintf("%sCOUNT(*) FROM %s %s AND issues.id IN (%swisps.id FROM %s %s)",
+		issuePreds.selectKeyword, issuePreds.fromSQL, issuePreds.whereSQL,
+		wispPreds.selectKeyword, wispPreds.fromSQL, wispPreds.whereSQL)
 	args := make([]interface{}, 0, len(issuePreds.whereArgs)+len(wispPreds.whereArgs))
 	args = append(args, issuePreds.whereArgs...)
 	args = append(args, wispPreds.whereArgs...)

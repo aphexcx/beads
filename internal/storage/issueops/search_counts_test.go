@@ -2,6 +2,7 @@ package issueops
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,11 +16,11 @@ func TestSearchIssuesWithCountsAppliesLimitToEachSourceQuery(t *testing.T) {
 	_, mock, tx := beginMockTx(t)
 	mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).
 		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-	mock.ExpectQuery(`(?s)FROM issues i.*ORDER BY i\.priority ASC, i\.created_at DESC, i\.id ASC\s+LIMIT 3`).
+	mock.ExpectQuery(`(?s)SELECT issues\.id FROM issues.*ORDER BY issues\.priority ASC, issues\.created_at DESC, issues\.id ASC\s+LIMIT 3`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectQuery(`SELECT 1 FROM wisps LIMIT 1`).
 		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-	mock.ExpectQuery(`(?s)FROM wisps i.*ORDER BY i\.priority ASC, i\.created_at DESC, i\.id ASC\s+LIMIT 3`).
+	mock.ExpectQuery(`(?s)SELECT wisps\.id FROM wisps.*ORDER BY wisps\.priority ASC, wisps\.created_at DESC, wisps\.id ASC\s+LIMIT 3`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
 	got, err := SearchIssuesWithCountsInTx(context.Background(), tx, "", types.IssueFilter{Limit: 3})
@@ -44,7 +45,7 @@ func TestSearchIssuesWithCountsHonorsSkipWisps(t *testing.T) {
 	_, mock, tx := beginMockTx(t)
 	mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).
 		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-	mock.ExpectQuery(`(?s)FROM issues i.*ORDER BY i\.priority ASC, i\.created_at DESC, i\.id ASC`).
+	mock.ExpectQuery(`(?s)SELECT issues\.id FROM issues.*ORDER BY issues\.priority ASC, issues\.created_at DESC, issues\.id ASC`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
 	got, err := SearchIssuesWithCountsInTx(context.Background(), tx, "", types.IssueFilter{SkipWisps: true})
@@ -68,11 +69,11 @@ func TestSearchIssuesWithCountsPushesSortIntoSQL(t *testing.T) {
 	_, mock, tx := beginMockTx(t)
 	mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).
 		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-	mock.ExpectQuery(`(?s)FROM issues i.*ORDER BY i\.created_at DESC, i\.id ASC\s+LIMIT 2`).
+	mock.ExpectQuery(`(?s)SELECT issues\.id FROM issues.*ORDER BY issues\.created_at DESC, issues\.id ASC\s+LIMIT 2`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	mock.ExpectQuery(`SELECT 1 FROM wisps LIMIT 1`).
 		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-	mock.ExpectQuery(`(?s)FROM wisps i.*ORDER BY i\.created_at DESC, i\.id ASC\s+LIMIT 2`).
+	mock.ExpectQuery(`(?s)SELECT wisps\.id FROM wisps.*ORDER BY wisps\.created_at DESC, wisps\.id ASC\s+LIMIT 2`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 
 	filter := types.IssueFilter{SortBy: "created", Limit: 2}
@@ -140,5 +141,66 @@ func TestFinishSearchIssuesWithCountsTruncatesByRequestedSort(t *testing.T) {
 			ids[i] = g.Issue.ID
 		}
 		t.Fatalf("default sort limit=2 kept %v, want [bd-old-p0 bd-mid-p2]", ids)
+	}
+}
+
+// TestSearchIssuesWithCountsLabelFilterNoWholeTableGroup verifies that a
+// label-filtered counts search drives from the label index in an ID-only phase
+// without any whole-table GROUP BY or JSON_ARRAYAGG, skips hydration entirely
+// when zero IDs match, and constrains every aggregate subquery to matched IDs.
+func TestSearchIssuesWithCountsLabelFilterNoWholeTableGroup(t *testing.T) {
+	t.Parallel()
+
+	var captured []string
+	matcher := sqlmock.QueryMatcherFunc(func(expectedSQL, actualSQL string) error {
+		captured = append(captured, actualSQL)
+		return sqlmock.QueryMatcherRegexp.Match(expectedSQL, actualSQL)
+	})
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(matcher))
+	if err != nil {
+		t.Fatalf("sqlmock.New: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	mock.ExpectBegin()
+	tx, err := db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	t.Cleanup(func() { _ = tx.Rollback() })
+
+	mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	mock.ExpectQuery(`(?s).*`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	filter := types.IssueFilter{
+		Labels:         []string{"gc:session"},
+		MetadataFields: map[string]string{"alias": "mayor"},
+		ExcludeStatus:  []types.Status{types.StatusClosed, types.StatusPinned},
+		Limit:          51,
+		SkipWisps:      true,
+	}
+	got, err := SearchIssuesWithCountsInTx(context.Background(), tx, "", filter)
+	if err != nil {
+		t.Fatalf("SearchIssuesWithCountsInTx: %v", err)
+	}
+	if len(got) != 0 {
+		t.Fatalf("got %d rows, want 0", len(got))
+	}
+	if len(captured) != 2 {
+		t.Fatalf("captured %d queries, want 2 (wisp_dependencies probe + ID scan)", len(captured))
+	}
+	idQuery := captured[1]
+	if !strings.Contains(idQuery, "JOIN_ORDER(label_filter_0, issues)") || !strings.Contains(idQuery, "LOOKUP_JOIN(label_filter_0, issues)") {
+		t.Errorf("label search must hint label-driven lookup join; got:\n%s", idQuery)
+	}
+	if !strings.Contains(idQuery, "FROM labels label_filter_0") {
+		t.Errorf("label search must drive FROM labels label_filter_0; got:\n%s", idQuery)
+	}
+	for _, forbidden := range []string{"GROUP BY", "JSON_ARRAYAGG", "LEFT JOIN"} {
+		if strings.Contains(idQuery, forbidden) {
+			t.Errorf("phase-1 label ID query must not contain %q; got:\n%s", forbidden, idQuery)
+		}
 	}
 }

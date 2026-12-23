@@ -147,8 +147,10 @@ var countsEntryPoints = []countsEntryPoint{
 				WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 			mock.ExpectQuery(`SELECT 1 FROM wisps LIMIT 1`).
 				WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-			mock.ExpectQuery(`(?s)FROM wisps i`).WillReturnError(wispErr)
-			mock.ExpectQuery(`(?s)FROM issues i`).WillReturnRows(emptyCountsRows())
+			mock.ExpectQuery(`(?s)SELECT wisps\.id FROM wisps`).
+				WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("bd-w1"))
+			mock.ExpectQuery(`(?s)JOIN wisps i`).WillReturnError(wispErr)
+			mock.ExpectQuery(`(?s)SELECT issues\.id FROM issues`).WillReturnRows(emptyCountsRows())
 		},
 		run: func(ctx context.Context, tx *sql.Tx) (string, error) {
 			out, err := SearchIssuesWithCountsInTx(ctx, tx, "", types.IssueFilter{Ephemeral: boolPtr(true)})
@@ -162,10 +164,12 @@ var countsEntryPoints = []countsEntryPoint{
 		prime: func(mock sqlmock.Sqlmock, wispErr error) {
 			mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).
 				WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-			mock.ExpectQuery(`(?s)FROM issues i`).WillReturnRows(emptyCountsRows())
+			mock.ExpectQuery(`(?s)SELECT issues\.id FROM issues`).WillReturnRows(emptyCountsRows())
 			mock.ExpectQuery(`SELECT 1 FROM wisps LIMIT 1`).
 				WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-			mock.ExpectQuery(`(?s)FROM wisps i`).WillReturnError(wispErr)
+			mock.ExpectQuery(`(?s)SELECT wisps\.id FROM wisps`).
+				WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("bd-w1"))
+			mock.ExpectQuery(`(?s)JOIN wisps i`).WillReturnError(wispErr)
 		},
 		run: func(ctx context.Context, tx *sql.Tx) (string, error) {
 			out, err := SearchIssuesWithCountsInTx(ctx, tx, "", types.IssueFilter{})
@@ -178,8 +182,10 @@ var countsEntryPoints = []countsEntryPoint{
 		missing: countsMegaQueryTables,
 		prime: func(mock sqlmock.Sqlmock, wispErr error) {
 			mock.ExpectQuery(readyProbeSQL).WillReturnRows(readyProbeRows(true, true, false, false))
-			mock.ExpectQuery(`(?s)FROM issues i`).WillReturnRows(emptyCountsRows())
-			mock.ExpectQuery(`(?s)FROM wisps i`).WillReturnError(wispErr)
+			mock.ExpectQuery(`(?s)SELECT id FROM issues`).WillReturnRows(emptyCountsRows())
+			mock.ExpectQuery(`(?s)SELECT id FROM wisps`).
+				WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("bd-w1"))
+			mock.ExpectQuery(`(?s)JOIN wisps i`).WillReturnError(wispErr)
 		},
 		run: func(ctx context.Context, tx *sql.Tx) (string, error) {
 			out, err := GetReadyWorkWithCountsInTx(ctx, tx, readyFilter())

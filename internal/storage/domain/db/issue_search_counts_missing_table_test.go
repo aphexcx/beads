@@ -31,7 +31,7 @@ func unionCountsOverBrokenWispPlane(t *testing.T, hydrateErr error) (sqlmock.Sql
 		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 	mock.ExpectQuery("UNION ALL").WillReturnRows(
 		sqlmock.NewRows([]string{"id", "src"}).AddRow("bd-w1", "w"))
-	mock.ExpectQuery(`(?s)FROM wisps`).WillReturnError(hydrateErr)
+	mock.ExpectQuery(`(?s)JOIN wisps`).WillReturnError(hydrateErr)
 
 	page, err := repo.searchAcrossIssuesAndWispsWithCounts(t.Context(), "", types.IssueFilter{})
 	return mock, page, err

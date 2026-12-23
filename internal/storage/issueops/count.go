@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/steveyegge/beads/internal/storage/sqlbuild"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -164,16 +165,18 @@ func countGroupForTablesInTx(ctx context.Context, tx DBTX, filter types.IssueFil
 
 // countTableInTx runs SELECT COUNT(*) FROM <table> WHERE <query+filter>.
 func countTableInTx(ctx context.Context, tx DBTX, query string, filter types.IssueFilter, tables FilterTables) (int, error) {
-	clauses, args, err := BuildIssueFilterClauses(query, filter, tables)
+	plan := sqlbuild.BuildLabelDrivenSearch(filter, tables)
+	clauses, args, err := BuildIssueFilterClauses(query, plan.Filter, tables)
 	if err != nil {
 		return 0, err
 	}
+	clauses, args = plan.MergeInto(clauses, args)
 	whereSQL := ""
 	if len(clauses) > 0 {
 		whereSQL = " WHERE " + strings.Join(clauses, " AND ")
 	}
-	//nolint:gosec // G201: tables.Main is hardcoded to "issues" or "wisps"
-	countSQL := fmt.Sprintf("SELECT COUNT(*) FROM %s%s", tables.Main, whereSQL)
+	//nolint:gosec // G201: tables.Main and plan.FromSQL are hardcoded table/alias fragments
+	countSQL := fmt.Sprintf("%sCOUNT(*) FROM %s%s", plan.SelectKeyword(), plan.FromSQL, whereSQL)
 	var count int
 	if err := tx.QueryRowContext(ctx, countSQL, args...).Scan(&count); err != nil {
 		return 0, err

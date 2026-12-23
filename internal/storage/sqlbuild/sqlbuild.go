@@ -104,6 +104,14 @@ func LeaseJoin(tableRef string) string {
 // WHERE fragments.
 const QueryBatchSize = 200
 
+// CountsHydrationBatchSize bounds each JSON_TABLE batch passed to
+// SearchCountsSQL's by-IDs form. Unlike IN-list placeholders (whose Dolt
+// analyzer range-building cost is super-linear), JSON_TABLE binds one JSON
+// parameter per join site and executes as an indexed LookupJoin, so 2,000 IDs
+// per batch keeps packet size small while avoiding per-batch round trips on
+// large unfiltered lists.
+const CountsHydrationBatchSize = 2000
+
 // QualifyColumns prefixes every column in a comma-separated list (e.g.
 // IssueSelectColumns) with the given table qualifier such as "i.".
 func QualifyColumns(columns, prefix string) string {
