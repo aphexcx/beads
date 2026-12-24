@@ -651,6 +651,109 @@ func TestSearchCountsSQLShape(t *testing.T) {
 	if len(idArgsNeither) != 2 || strings.Count(neitherByIDs, "?") != 2 {
 		t.Errorf("by-IDs args (skipLabels+skipCounts) = %d (placeholders %d), want 2", len(idArgsNeither), strings.Count(neitherByIDs, "?"))
 	}
+
+	// By-IDs honors optional orderBySQL and limitSQL when provided (single-batch
+	// ordered hydration after an unordered probe).
+	orderedByIDs, orderedArgs := SearchCountsSQL(IssuesFilterTables, []string{"a", "b"}, "", "ORDER BY i.created_at DESC, i.id ASC", "LIMIT 10", false, CountsHydration{})
+	if !strings.Contains(orderedByIDs, "ORDER BY i.created_at DESC, i.id ASC") || !strings.Contains(orderedByIDs, "LIMIT 10") {
+		t.Errorf("by-IDs with orderBySQL/limitSQL must emit them:\n%s", orderedByIDs)
+	}
+	if len(orderedArgs) != 7 || strings.Count(orderedByIDs, "?") != 7 {
+		t.Errorf("ordered by-IDs args=%d placeholders=%d, want 7", len(orderedArgs), strings.Count(orderedByIDs, "?"))
+	}
+
+	// SearchCountsSQLWithDriver wraps a label-driven FROM clause inside the
+	// derived driver subquery before the aggregate LEFT JOINs.
+	labelPlan := BuildLabelDrivenSearch(types.IssueFilter{Labels: []string{"owner:citadel"}}, WispsFilterTables)
+	drivenSQL := SearchCountsSQLWithDriver(WispsFilterTables, labelPlan.SelectKeyword(), labelPlan.FromSQL, "WHERE label_filter_0.label = ?", "ORDER BY i.id ASC", "LIMIT 5000", true, CountsHydration{})
+	if !strings.Contains(drivenSQL, labelPlan.SelectKeyword()+"wisps.*") {
+		t.Errorf("SearchCountsSQLWithDriver missing hinted main-table projection:\n%s", drivenSQL)
+	}
+	if idxFrom, idxJoin := strings.Index(drivenSQL, labelPlan.FromSQL), strings.Index(drivenSQL, "LEFT JOIN"); idxFrom < 0 || idxJoin < 0 || idxFrom > idxJoin {
+		t.Errorf("SearchCountsSQLWithDriver must place label FROM inside driver before LEFT JOIN:\n%s", drivenSQL)
+	}
+	// Plain fromSQL == tables.Main matches SearchCountsSQL predicate form verbatim.
+	plainDriven := SearchCountsSQLWithDriver(IssuesFilterTables, "SELECT ", "issues", "WHERE status = ?", "ORDER BY i.id ASC", "", false, CountsHydration{})
+	plainPred, _ := SearchCountsSQL(IssuesFilterTables, nil, "WHERE status = ?", "ORDER BY i.id ASC", "", false, CountsHydration{})
+	if plainDriven != plainPred {
+		t.Errorf("SearchCountsSQLWithDriver with plain table diverged from SearchCountsSQL:\ngot:\n%s\nwant:\n%s", plainDriven, plainPred)
+	}
+}
+
+func TestCountsSideTablesProbeSQL(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		tables      FilterTables
+		wispRevDeps bool
+		hyd         CountsHydration
+		wantTables  []string
+		forbid      []string
+	}{
+		{
+			name:        "issues_full_with_wisp_rev",
+			tables:      IssuesFilterTables,
+			wispRevDeps: true,
+			wantTables:  []string{"leases", "labels", "dependencies", "wisp_dependencies", "comments"},
+			forbid:      []string{"wisp_labels", "wisp_comments"},
+		},
+		{
+			name:        "issues_pre_wisp",
+			tables:      IssuesFilterTables,
+			wispRevDeps: false,
+			wantTables:  []string{"leases", "labels", "dependencies", "comments"},
+			forbid:      []string{"wisp_dependencies", "wisp_labels", "wisp_comments"},
+		},
+		{
+			name:        "wisps_full",
+			tables:      WispsFilterTables,
+			wispRevDeps: true,
+			wantTables:  []string{"leases", "wisp_labels", "wisp_dependencies", "dependencies", "wisp_comments"},
+		},
+		{
+			name:        "wisps_skip_labels",
+			tables:      WispsFilterTables,
+			wispRevDeps: true,
+			hyd:         CountsHydration{SkipLabels: true},
+			wantTables:  []string{"leases", "wisp_dependencies", "dependencies", "wisp_comments"},
+			forbid:      []string{"wisp_labels"},
+		},
+		{
+			name:        "wisps_skip_counts",
+			tables:      WispsFilterTables,
+			wispRevDeps: true,
+			hyd:         CountsHydration{SkipCounts: true},
+			wantTables:  []string{"leases", "wisp_labels", "wisp_dependencies"},
+			forbid:      []string{"wisp_comments", "FROM dependencies "},
+		},
+		{
+			name:        "issues_skip_both",
+			tables:      IssuesFilterTables,
+			wispRevDeps: true,
+			hyd:         CountsHydration{SkipLabels: true, SkipCounts: true},
+			wantTables:  []string{"leases", "dependencies"},
+			forbid:      []string{"labels", "comments", "wisp_dependencies"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			q := CountsSideTablesProbeSQL(tc.tables, tc.wispRevDeps, tc.hyd)
+			for _, tbl := range tc.wantTables {
+				wantArm := "SELECT 1 FROM " + tbl + " WHERE 1 = 0"
+				if strings.Count(q, wantArm) != 1 {
+					t.Errorf("probe SQL missing single arm %q:\n%s", wantArm, q)
+				}
+			}
+			for _, bad := range tc.forbid {
+				if strings.Contains(q, bad) {
+					t.Errorf("probe SQL unexpectedly mentions %q:\n%s", bad, q)
+				}
+			}
+		})
+	}
 }
 
 func TestBuildReadyWorkWhereStatusFilter(t *testing.T) {

@@ -173,20 +173,19 @@ func finishReadyWorkWithCounts(items []*types.IssueWithCounts, filter types.Work
 // runReadyCountsInTx renders the ready-work counts mega-query for one table
 // family, pushing the page down when the caller bounded it.
 //
-// Both bounded (limit > 0) and unbounded (limit <= 0) queries run two-phase:
-// first resolve matching ready IDs with the narrow indexed ID query (driving
-// from the label index when label filters are present), then hydrate counts
-// constrained to those matched IDs via hydrateSearchCountsByIDsInTx (chunked
-// into sqlbuild.CountsHydrationBatchSize JSON_TABLE batches). Never runs a
-// whole-table GROUP BY over labels/dependencies/comments for a filtered list.
-//
-// withTotal (bounded pages only) also returns the number of rows the family's
-// ready predicate admits, as a window count over the same ID query:
-// COUNT(*) OVER () is evaluated over every row the WHERE admits, before ORDER
-// BY … LIMIT cut the page, so it is exactly `SELECT COUNT(*) … WHERE` — the
-// count CountReadyWorkInTx takes — at no extra statement. The ID query has no
-// DISTINCT, so the window counts rows and IDs alike. Otherwise the returned
-// total is len(result).
+//   - Unbounded without a label filter (limit <= 0, !withTotal, !hasLabelFilter):
+//     runs the single-statement predicate mega-query directly so remote
+//     round-trip budgets (TestReadyWorkStatementBudget) stay minimal and large
+//     unbounded ready dumps avoid multi-batch hydration.
+//   - Unbounded with a label filter (limit <= 0, !withTotal, hasLabelFilter):
+//     probes with LIMIT CountsByIDFallbackThreshold+1 (unordered, driving from
+//     the label index when appropriate); 0 rows probes side tables, <=threshold
+//     hydrates in one ordered JSON_TABLE batch, and >threshold falls back to
+//     the single-statement label-driven predicate form.
+//   - Bounded (limit > 0) or withTotal: resolves the page IDs (plus optional
+//     window total COUNT(*) OVER ()), verifies side tables on 0 rows, hydrates
+//     <=threshold via JSON_TABLE, or falls back to the predicate form when a
+//     caller asks for a page larger than CountsByIDFallbackThreshold.
 //
 // Both callers pass readyHydrationFor(filter), which carries Lite and nothing
 // else: ready work always hydrates labels and cardinalities, because
@@ -195,7 +194,48 @@ func finishReadyWorkWithCounts(items []*types.IssueWithCounts, filter types.Work
 // SkipLabels and SkipCounts are not carried onto the ReadyFlag arm.
 //
 //nolint:gosec // G201: whereSQL/orderBySQL/limitSQL are hardcoded fragments; user input rides ? placeholders.
-func runReadyCountsInTx(ctx context.Context, tx DBTX, tables FilterTables, _ int, preds *readyWorkPredicates, includeWispReverseDeps bool, hyd sqlbuild.CountsHydration, withTotal bool) ([]*types.IssueWithCounts, int, error) {
+func runReadyCountsInTx(ctx context.Context, tx DBTX, tables FilterTables, limit int, preds *readyWorkPredicates, includeWispReverseDeps bool, hyd sqlbuild.CountsHydration, withTotal bool) ([]*types.IssueWithCounts, int, error) {
+	if limit <= 0 && !withTotal && !preds.hasLabelFilter {
+		countsSQL, _ := sqlbuild.SearchCountsSQL(tables, nil, preds.whereSQL, preds.orderBySQL, preds.limitSQL, includeWispReverseDeps, hyd)
+		out, err := scanCountsRowsInTx(ctx, tx, tables.Main, countsSQL, preds.args, hyd)
+		if err != nil {
+			return nil, 0, err
+		}
+		return out, len(out), nil
+	}
+
+	if limit <= 0 && !withTotal {
+		probeSQL := fmt.Sprintf("%s%s.id FROM %s %s LIMIT %d",
+			preds.selectKeyword, tables.Main, preds.fromSQL, preds.whereSQL, sqlbuild.CountsByIDFallbackThreshold+1)
+		probeIDs, err := queryReadyIssueIDPage(ctx, tx, probeSQL, preds.whereArgs)
+		if err != nil {
+			return nil, 0, err
+		}
+		if len(probeIDs) == 0 {
+			if err := probeCountsSideTablesInTx(ctx, tx, tables, includeWispReverseDeps, hyd); err != nil {
+				return nil, 0, err
+			}
+			return nil, 0, nil
+		}
+		if len(probeIDs) > sqlbuild.CountsByIDFallbackThreshold {
+			countsSQL := sqlbuild.SearchCountsSQLWithDriver(tables, preds.selectKeyword, preds.fromSQL, preds.whereSQL, preds.orderBySQL, preds.limitSQL, includeWispReverseDeps, hyd)
+			out, err := scanCountsRowsInTx(ctx, tx, tables.Main, countsSQL, preds.args, hyd)
+			if err != nil {
+				return nil, 0, err
+			}
+			return out, len(out), nil
+		}
+		countsSQL, idArgs := sqlbuild.SearchCountsSQL(tables, probeIDs, "", preds.orderBySQL, preds.limitSQL, includeWispReverseDeps, hyd)
+		args := make([]interface{}, 0, len(idArgs)+len(preds.orderByArgs))
+		args = append(args, idArgs...)
+		args = append(args, preds.orderByArgs...)
+		out, err := scanCountsRowsInTx(ctx, tx, tables.Main, countsSQL, args, hyd)
+		if err != nil {
+			return nil, 0, err
+		}
+		return out, len(out), nil
+	}
+
 	var pageIDs []string
 	var total int
 	var err error
@@ -213,7 +253,21 @@ func runReadyCountsInTx(ctx context.Context, tx DBTX, tables FilterTables, _ int
 		return nil, 0, err
 	}
 	if len(pageIDs) == 0 {
+		if err := probeCountsSideTablesInTx(ctx, tx, tables, includeWispReverseDeps, hyd); err != nil {
+			return nil, 0, err
+		}
 		return nil, 0, nil
+	}
+	if len(pageIDs) > sqlbuild.CountsByIDFallbackThreshold {
+		countsSQL := sqlbuild.SearchCountsSQLWithDriver(tables, preds.selectKeyword, preds.fromSQL, preds.whereSQL, preds.orderBySQL, preds.limitSQL, includeWispReverseDeps, hyd)
+		out, err := scanCountsRowsInTx(ctx, tx, tables.Main, countsSQL, preds.args, hyd)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !withTotal {
+			total = len(out)
+		}
+		return out, total, nil
 	}
 
 	ordered, err := hydrateSearchCountsByIDsInTx(ctx, tx, tables, pageIDs, includeWispReverseDeps, hyd)

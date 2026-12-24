@@ -23,9 +23,11 @@ type readyWorkPredicates struct {
 	// WHERE params followed by the ORDER BY params for the full page query.
 	whereArgs        []interface{}
 	orderBySQL       string
+	orderByArgs      []interface{}
 	limitSQL         string
 	args             []interface{}
 	deferredChildIDs []string
+	hasLabelFilter   bool
 }
 
 func readyWorkPageSize(limit int) int {
@@ -104,9 +106,11 @@ func buildReadyWorkPredicatesFrom(filter types.WorkFilter, tables FilterTables, 
 		whereSQL:         whereSQL,
 		whereArgs:        whereArgs,
 		orderBySQL:       orderBy.SQL,
+		orderByArgs:      orderBy.Args,
 		limitSQL:         limitSQL,
 		args:             args,
 		deferredChildIDs: inputs.DeferredChildIDs,
+		hasLabelFilter:   len(filter.Labels) > 0 || len(filter.LabelsAny) > 0,
 	}, nil
 }
 

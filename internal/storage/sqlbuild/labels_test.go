@@ -267,6 +267,101 @@ func TestBuildLabelDrivenSearchDrivesFromLabelIndex(t *testing.T) {
 			t.Fatalf("Labels must remain on residual filter when IDs drive: %v", plan.Filter.Labels)
 		}
 	})
+
+	t.Run("empty label alongside real label skips label-first and preserves filter", func(t *testing.T) {
+		t.Parallel()
+		for _, tc := range []struct {
+			name   string
+			filter types.IssueFilter
+		}{
+			{"and_with_empty", types.IssueFilter{Labels: []string{"a", ""}}},
+			{"and_only_empty", types.IssueFilter{Labels: []string{""}}},
+			{"any_with_empty", types.IssueFilter{LabelsAny: []string{"a", ""}}},
+			{"any_only_empty", types.IssueFilter{LabelsAny: []string{""}}},
+			{"and_real_any_empty", types.IssueFilter{Labels: []string{"a"}, LabelsAny: []string{""}}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				plan := BuildLabelDrivenSearch(tc.filter, IssuesFilterTables)
+				if plan.FromSQL != "issues" || plan.HintSQL != "" {
+					t.Fatalf("empty label must skip label-first; got FromSQL=%q HintSQL=%q", plan.FromSQL, plan.HintSQL)
+				}
+				if len(plan.Filter.Labels) != len(tc.filter.Labels) || len(plan.Filter.LabelsAny) != len(tc.filter.LabelsAny) {
+					t.Fatalf("residual filter must keep empty labels intact: got %+v, want %+v", plan.Filter, tc.filter)
+				}
+			})
+		}
+	})
+
+	t.Run("narrow predicates skip forced label-first while broad predicates keep it", func(t *testing.T) {
+		t.Parallel()
+		alice := "alice"
+		empty := ""
+		extRef := "gh-123"
+		open := types.StatusOpen
+		closed := types.StatusClosed
+		inProg := types.StatusInProgress
+		blocked := types.StatusBlocked
+		custom := types.Status("review")
+
+		skipCases := []struct {
+			name   string
+			filter types.IssueFilter
+		}{
+			{"assignee", types.IssueFilter{Labels: []string{"owner:citadel"}, Assignee: &alice}},
+			{"external_ref", types.IssueFilter{Labels: []string{"owner:citadel"}, ExternalRef: &extRef}},
+			{"status_in_progress", types.IssueFilter{Labels: []string{"owner:citadel"}, Status: &inProg}},
+			{"status_blocked", types.IssueFilter{Labels: []string{"owner:citadel"}, Status: &blocked}},
+			{"status_custom", types.IssueFilter{Labels: []string{"owner:citadel"}, Status: &custom}},
+			{"statuses_all_narrow", types.IssueFilter{Labels: []string{"owner:citadel"}, Statuses: []types.Status{types.StatusInProgress, types.StatusBlocked}}},
+		}
+		for _, tc := range skipCases {
+			t.Run("skip/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				plan := BuildLabelDrivenSearch(tc.filter, WispsFilterTables)
+				if plan.FromSQL != "wisps" || plan.HintSQL != "" {
+					t.Fatalf("narrow predicate %s must not force label-first; got FromSQL=%q HintSQL=%q", tc.name, plan.FromSQL, plan.HintSQL)
+				}
+				if len(plan.Filter.Labels) != 1 || plan.Filter.Labels[0] != "owner:citadel" {
+					t.Fatalf("Labels must remain on residual filter: %v", plan.Filter.Labels)
+				}
+			})
+		}
+
+		keepCases := []struct {
+			name   string
+			filter types.IssueFilter
+		}{
+			{"empty_assignee", types.IssueFilter{Labels: []string{"gc:session"}, Assignee: &empty}},
+			{"empty_external_ref", types.IssueFilter{Labels: []string{"gc:session"}, ExternalRef: &empty}},
+			{"status_open", types.IssueFilter{Labels: []string{"gc:session"}, Status: &open}},
+			{"status_closed", types.IssueFilter{Labels: []string{"gc:session"}, Status: &closed}},
+			{"statuses_includes_open", types.IssueFilter{Labels: []string{"gc:session"}, Statuses: []types.Status{types.StatusOpen, types.StatusInProgress}}},
+			{"exclude_closed", types.IssueFilter{Labels: []string{"gc:session"}, ExcludeStatus: []types.Status{types.StatusClosed}}},
+		}
+		for _, tc := range keepCases {
+			t.Run("keep/"+tc.name, func(t *testing.T) {
+				t.Parallel()
+				plan := BuildLabelDrivenSearch(tc.filter, IssuesFilterTables)
+				if plan.FromSQL == "issues" || plan.HintSQL == "" {
+					t.Fatalf("broad predicate %s must keep label-first; got FromSQL=%q HintSQL=%q", tc.name, plan.FromSQL, plan.HintSQL)
+				}
+			})
+		}
+	})
+
+	t.Run("SelectKeywordWithLeases includes leases in join order", func(t *testing.T) {
+		t.Parallel()
+		plan := BuildLabelDrivenSearch(types.IssueFilter{Labels: []string{"gc:session"}}, IssuesFilterTables)
+		want := "SELECT /*+ JOIN_ORDER(label_filter_0, issues, leases) LOOKUP_JOIN(label_filter_0, issues) LOOKUP_JOIN(issues, leases) */ "
+		if got := plan.SelectKeywordWithLeases(); got != want {
+			t.Fatalf("SelectKeywordWithLeases() = %q, want %q", got, want)
+		}
+		plain := BuildLabelDrivenSearch(types.IssueFilter{}, IssuesFilterTables)
+		if got := plain.SelectKeywordWithLeases(); got != "SELECT " {
+			t.Fatalf("plain SelectKeywordWithLeases() = %q, want %q", got, "SELECT ")
+		}
+	})
 }
 
 func TestBuildLabelDrivenReadyDrivesFromLabelIndex(t *testing.T) {
@@ -293,4 +388,43 @@ func TestBuildLabelDrivenReadyDrivesFromLabelIndex(t *testing.T) {
 	if len(args) != 4 || args[0] != "lane-a" || args[1] != "lane-b" || args[2] != "gc:session" || args[3] != "open" {
 		t.Fatalf("args = %v, want [lane-a lane-b gc:session open]", args)
 	}
+
+	t.Run("empty label skips label-first and preserves WorkFilter", func(t *testing.T) {
+		t.Parallel()
+		p := BuildLabelDrivenReady(types.WorkFilter{Labels: []string{"a", ""}}, IssuesFilterTables)
+		if p.FromSQL != "issues" || p.HintSQL != "" {
+			t.Fatalf("empty label must skip label-first; got FromSQL=%q HintSQL=%q", p.FromSQL, p.HintSQL)
+		}
+		if len(p.Filter.Labels) != 2 || p.Filter.Labels[1] != "" {
+			t.Fatalf("empty label must remain on residual WorkFilter: %v", p.Filter.Labels)
+		}
+	})
+
+	t.Run("narrow assignee or status skips label-first", func(t *testing.T) {
+		t.Parallel()
+		alice := "alice"
+		empty := ""
+		for _, tc := range []struct {
+			name     string
+			filter   types.WorkFilter
+			wantSkip bool
+		}{
+			{"assignee", types.WorkFilter{Labels: []string{"owner:citadel"}, Assignee: &alice}, true},
+			{"empty_assignee", types.WorkFilter{Labels: []string{"owner:citadel"}, Assignee: &empty}, false},
+			{"status_in_progress", types.WorkFilter{Labels: []string{"owner:citadel"}, Status: types.StatusInProgress}, true},
+			{"status_open", types.WorkFilter{Labels: []string{"owner:citadel"}, Status: types.StatusOpen}, false},
+			{"status_open_overrides_narrow_statuses", types.WorkFilter{Labels: []string{"owner:citadel"}, Status: types.StatusOpen, Statuses: []types.Status{types.StatusInProgress}}, false},
+			{"statuses_all_narrow", types.WorkFilter{Labels: []string{"owner:citadel"}, Statuses: []types.Status{types.StatusInProgress}}, true},
+			{"statuses_includes_open", types.WorkFilter{Labels: []string{"owner:citadel"}, Statuses: []types.Status{types.StatusOpen, types.StatusInProgress}}, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t.Parallel()
+				p := BuildLabelDrivenReady(tc.filter, IssuesFilterTables)
+				skipped := p.FromSQL == "issues" && p.HintSQL == ""
+				if skipped != tc.wantSkip {
+					t.Fatalf("%s: skipped=%v, want %v (FromSQL=%q HintSQL=%q)", tc.name, skipped, tc.wantSkip, p.FromSQL, p.HintSQL)
+				}
+			})
+		}
+	})
 }

@@ -14,18 +14,33 @@ import (
 // with the rewritten label fields cleared; callers pass it (not the original)
 // to BuildIssueFilterClauses and then merge Where/Args via MergeInto.
 type LabelSearchPlan struct {
-	HintSQL  string
-	FromSQL  string
-	Where    []string
-	Args     []any
-	Distinct bool
-	Filter   types.IssueFilter
+	HintSQL       string
+	FromSQL       string
+	Where         []string
+	Args          []any
+	Distinct      bool
+	Filter        types.IssueFilter
+	driverAliases []string
 }
 
 // SelectKeyword returns "SELECT " with any optimizer hints and optional
 // DISTINCT modifier in valid MySQL/Dolt syntax order.
 func (p LabelSearchPlan) SelectKeyword() string {
 	return selectKeywordWithHint(p.HintSQL, p.Distinct)
+}
+
+// SelectKeywordWithLeases returns the SELECT keyword with optimizer hints
+// extended to include the trailing LEFT JOIN leases table when label-first
+// driving is active, so Dolt/GMS does not drop a partial JOIN_ORDER hint on
+// plain searches that overlay leases.
+func (p LabelSearchPlan) SelectKeywordWithLeases() string {
+	if len(p.driverAliases) == 0 {
+		return selectKeywordWithHint(p.HintSQL, p.Distinct)
+	}
+	aliases := make([]string, len(p.driverAliases)+1)
+	copy(aliases, p.driverAliases)
+	aliases[len(p.driverAliases)] = "leases"
+	return selectKeywordWithHint(buildJoinOrderLookupHint(aliases), p.Distinct)
 }
 
 // MergeInto prepends the plan's label clauses and args to filter-built clauses,
@@ -90,6 +105,7 @@ type labelDriverPlan struct {
 	where    []string
 	args     []any
 	distinct bool
+	aliases  []string
 }
 
 func buildJoinOrderLookupHint(aliases []string) string {
@@ -180,20 +196,87 @@ func buildLabelDriver(tables FilterTables, labels, labelsAny []string) labelDriv
 		where:    where,
 		args:     args,
 		distinct: false,
+		aliases:  aliases,
 	}
 }
 
-// BuildLabelDrivenSearch produces the label-first FROM clause, optimizer hints,
-// and residual filter for a table family. When explicit filter.IDs are given,
-// primary-key lookup on the main table already drives, so the plan keeps the
-// plain main table and leaves label predicates as residual filters.
-func BuildLabelDrivenSearch(filter types.IssueFilter, tables FilterTables) LabelSearchPlan {
-	if len(filter.IDs) > 0 {
-		return LabelSearchPlan{FromSQL: tables.Main, Filter: filter}
-	}
-	labels := CompactNonEmptyStrings(filter.Labels)
-	labelsAny := CompactNonEmptyStrings(filter.LabelsAny)
+// joinableLabels reports whether (labels, labelsAny) can be rewritten into a
+// label-first join without changing filter semantics. An empty-string entry
+// must fall back to BuildIssueFilterClauses / LabelSetClauses so `label = ”`
+// (which matches no rows under AND) is preserved instead of silently dropped.
+func joinableLabels(labels, labelsAny []string) bool {
 	if len(labels) == 0 && len(labelsAny) == 0 {
+		return false
+	}
+	for _, l := range labels {
+		if l == "" {
+			return false
+		}
+	}
+	for _, l := range labelsAny {
+		if l == "" {
+			return false
+		}
+	}
+	return true
+}
+
+// isNarrowStatus reports whether s is a rare/selective status (anything other
+// than empty, open, or closed) whose own status index is usually much narrower
+// than a broad label such as owner:citadel.
+func isNarrowStatus(s types.Status) bool {
+	return s != "" && s != types.StatusOpen && s != types.StatusClosed
+}
+
+func allNarrowStatuses(statuses []types.Status) bool {
+	if len(statuses) == 0 {
+		return false
+	}
+	for _, s := range statuses {
+		if !isNarrowStatus(s) {
+			return false
+		}
+	}
+	return true
+}
+
+func hasNarrowSearchPredicate(filter types.IssueFilter) bool {
+	if len(filter.IDs) > 0 {
+		return true
+	}
+	if filter.Assignee != nil && *filter.Assignee != "" {
+		return true
+	}
+	if filter.ExternalRef != nil && *filter.ExternalRef != "" {
+		return true
+	}
+	if filter.Status != nil && isNarrowStatus(*filter.Status) {
+		return true
+	}
+	if allNarrowStatuses(filter.Statuses) {
+		return true
+	}
+	return false
+}
+
+func hasNarrowReadyPredicate(filter types.WorkFilter) bool {
+	if filter.Assignee != nil && *filter.Assignee != "" {
+		return true
+	}
+	if filter.Status != "" {
+		return isNarrowStatus(filter.Status)
+	}
+	return allNarrowStatuses(filter.Statuses)
+}
+
+// BuildLabelDrivenSearch produces the label-first FROM clause, optimizer hints,
+// and residual filter for a table family. When a narrower main-table predicate
+// (explicit IDs, non-empty Assignee or ExternalRef, or a rare status) is also
+// present, or when any label entry is empty, the plan keeps the plain main
+// table and leaves label predicates as residual filters so Dolt drives from
+// the narrower index and preserves empty-label semantics.
+func BuildLabelDrivenSearch(filter types.IssueFilter, tables FilterTables) LabelSearchPlan {
+	if hasNarrowSearchPredicate(filter) || !joinableLabels(filter.Labels, filter.LabelsAny) {
 		return LabelSearchPlan{FromSQL: tables.Main, Filter: filter}
 	}
 
@@ -201,23 +284,22 @@ func BuildLabelDrivenSearch(filter types.IssueFilter, tables FilterTables) Label
 	filterForClauses.Labels = nil
 	filterForClauses.LabelsAny = nil
 
-	driver := buildLabelDriver(tables, labels, labelsAny)
+	driver := buildLabelDriver(tables, filter.Labels, filter.LabelsAny)
 	return LabelSearchPlan{
-		HintSQL:  driver.hintSQL,
-		FromSQL:  driver.fromSQL,
-		Where:    driver.where,
-		Args:     driver.args,
-		Distinct: driver.distinct,
-		Filter:   filterForClauses,
+		HintSQL:       driver.hintSQL,
+		FromSQL:       driver.fromSQL,
+		Where:         driver.where,
+		Args:          driver.args,
+		Distinct:      driver.distinct,
+		Filter:        filterForClauses,
+		driverAliases: driver.aliases,
 	}
 }
 
 // BuildLabelDrivenReady produces the label-first FROM clause, optimizer hints,
 // and residual WorkFilter for a ready-work query against one table family.
 func BuildLabelDrivenReady(filter types.WorkFilter, tables FilterTables) ReadyLabelPlan {
-	labels := CompactNonEmptyStrings(filter.Labels)
-	labelsAny := CompactNonEmptyStrings(filter.LabelsAny)
-	if len(labels) == 0 && len(labelsAny) == 0 {
+	if hasNarrowReadyPredicate(filter) || !joinableLabels(filter.Labels, filter.LabelsAny) {
 		return ReadyLabelPlan{FromSQL: tables.Main, Filter: filter}
 	}
 
@@ -225,7 +307,7 @@ func BuildLabelDrivenReady(filter types.WorkFilter, tables FilterTables) ReadyLa
 	filterForWhere.Labels = nil
 	filterForWhere.LabelsAny = nil
 
-	driver := buildLabelDriver(tables, labels, labelsAny)
+	driver := buildLabelDriver(tables, filter.Labels, filter.LabelsAny)
 	return ReadyLabelPlan{
 		HintSQL:  driver.hintSQL,
 		FromSQL:  driver.fromSQL,

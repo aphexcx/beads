@@ -259,7 +259,7 @@ func (r *issueSQLRepositoryImpl) searchTable(ctx context.Context, query string, 
 
 	//nolint:gosec // G201: SQL fragments from fixed table names and parameterized filters.
 	querySQL := fmt.Sprintf(`%s%s FROM %s %s %s %s %s`,
-		selectKw, issueSelectColumns, plan.FromSQL, sqlbuild.LeaseJoin(tables.Main), whereSQL, orderBy, window.sql)
+		plan.SelectKeywordWithLeases(), issueSelectColumns, plan.FromSQL, sqlbuild.LeaseJoin(tables.Main), whereSQL, orderBy, window.sql)
 
 	rows, err := r.runner.QueryContext(ctx, querySQL, args...)
 	if err != nil {

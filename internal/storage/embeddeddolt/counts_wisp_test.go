@@ -475,4 +475,227 @@ func TestLabelListPlanNoOpenScanOrWholeTableGroup(t *testing.T) {
 			t.Errorf("lp-sess-hit rdep=%d cc=%d, want 1, 1", got["lp-sess-hit"].DependentCount, got["lp-sess-hit"].CommentCount)
 		}
 	})
+
+	// 6. Opus F1 / Fable Finding 4: an empty label beside a real label must
+	// match 0 rows (same as plain BuildIssueFilterClauses), not drop "".
+	t.Run("empty label alongside real label returns zero rows across all read paths", func(t *testing.T) {
+		filter := types.IssueFilter{
+			Labels:    []string{"gc:session", ""},
+			SkipWisps: true,
+		}
+		countsGot, err := issueops.SearchIssuesWithCountsInTx(ctx, tx, "", filter)
+		if err != nil {
+			t.Fatalf("SearchIssuesWithCountsInTx: %v", err)
+		}
+		if len(countsGot) != 0 {
+			t.Fatalf("SearchIssuesWithCountsInTx returned %d rows for [gc:session, \"\"], want 0", len(countsGot))
+		}
+		plainGot, err := issueops.SearchIssuesInTx(ctx, tx, "", filter)
+		if err != nil {
+			t.Fatalf("SearchIssuesInTx: %v", err)
+		}
+		if len(plainGot) != 0 {
+			t.Fatalf("SearchIssuesInTx returned %d rows for [gc:session, \"\"], want 0", len(plainGot))
+		}
+		cnt, err := issueops.CountIssuesInTx(ctx, tx, "", filter)
+		if err != nil {
+			t.Fatalf("CountIssuesInTx: %v", err)
+		}
+		if cnt != 0 {
+			t.Fatalf("CountIssuesInTx = %d for [gc:session, \"\"], want 0", cnt)
+		}
+		readyGot, readyTotal, err := issueops.GetReadyWorkWithCountsAndTotalInTx(ctx, tx, types.WorkFilter{
+			Labels:          []string{"gc:session", ""},
+			IncludeDeferred: true,
+		})
+		if err != nil {
+			t.Fatalf("GetReadyWorkWithCountsAndTotalInTx: %v", err)
+		}
+		if len(readyGot) != 0 || readyTotal != 0 {
+			t.Fatalf("GetReadyWorkWithCountsAndTotalInTx returned (%d, %d) for [gc:session, \"\"], want (0, 0)", len(readyGot), readyTotal)
+		}
+	})
+
+	// 7. Fable Finding 1: broad label + narrow assignee/external_ref/rare status
+	// must NOT force JOIN_ORDER(label_filter_0, issues).
+	t.Run("narrow assignee or status with label does not force label-first join order", func(t *testing.T) {
+		alice := "alice"
+		rec := &sqlRecorderDBTX{DBTX: tx}
+		_, err := issueops.SearchIssuesWithCountsInTx(ctx, rec, "", types.IssueFilter{
+			Labels:    []string{"gc:session"},
+			Assignee:  &alice,
+			Limit:     50,
+			SkipWisps: true,
+		})
+		if err != nil {
+			t.Fatalf("SearchIssuesWithCountsInTx: %v", err)
+		}
+		for _, st := range rec.stmts {
+			if strings.Contains(st.query, "JOIN_ORDER(label_filter_0") {
+				t.Errorf("assignee + label must not force label-first JOIN_ORDER:\n%s", st.query)
+			}
+		}
+
+		rec2 := &sqlRecorderDBTX{DBTX: tx}
+		_, _, err = issueops.GetReadyWorkWithCountsAndTotalInTx(ctx, rec2, types.WorkFilter{
+			Labels:          []string{"gc:session"},
+			Status:          types.StatusInProgress,
+			IncludeDeferred: true,
+			Limit:           50,
+		})
+		if err != nil {
+			t.Fatalf("GetReadyWorkWithCountsAndTotalInTx: %v", err)
+		}
+		for _, st := range rec2.stmts {
+			if strings.Contains(st.query, "JOIN_ORDER(label_filter_0") {
+				t.Errorf("rare status + label on ready must not force label-first JOIN_ORDER:\n%s", st.query)
+			}
+		}
+	})
+
+	// 8. Fable Finding 2: SearchCountsSQLWithDriver (label-driven predicate
+	// fallback for >1,000 rows) and ordered by-IDs SearchCountsSQL both execute
+	// cleanly on real Dolt and match plain predicate counts row-for-row.
+	t.Run("label-driven predicate fallback and ordered by-IDs match plain counts", func(t *testing.T) {
+		hyd := sqlbuild.CountsHydration{}
+		statusOpen := types.StatusOpen
+		plan := sqlbuild.BuildLabelDrivenSearch(types.IssueFilter{
+			Labels: []string{"gc:session"},
+			Status: &statusOpen,
+		}, sqlbuild.IssuesFilterTables)
+		whereClauses, args, err := sqlbuild.BuildIssueFilterClauses("", plan.Filter, sqlbuild.IssuesFilterTables)
+		if err != nil {
+			t.Fatalf("BuildIssueFilterClauses: %v", err)
+		}
+		whereClauses, args = plan.MergeInto(whereClauses, args)
+		whereSQL := "WHERE " + strings.Join(whereClauses, " AND ")
+
+		drivenSQL := sqlbuild.SearchCountsSQLWithDriver(
+			sqlbuild.IssuesFilterTables, plan.SelectKeyword(), plan.FromSQL,
+			whereSQL, "ORDER BY i.id ASC", "", true, hyd,
+		)
+		rows, err := tx.QueryContext(ctx, drivenSQL, args...)
+		if err != nil {
+			t.Fatalf("SearchCountsSQLWithDriver failed: %v\nSQL:\n%s", err, drivenSQL)
+		}
+		defer func() { _ = rows.Close() }()
+		var driven []*types.IssueWithCounts
+		for rows.Next() {
+			iwc, err := issueops.ScanReadyWorkRowWithCounts(rows, hyd)
+			if err != nil {
+				t.Fatalf("ScanReadyWorkRowWithCounts: %v", err)
+			}
+			driven = append(driven, iwc)
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("rows.Err: %v", err)
+		}
+		if len(driven) != 1 || driven[0].Issue.ID != "lp-sess-hit" || driven[0].DependentCount != 1 || driven[0].CommentCount != 1 {
+			t.Fatalf("driven = %+v, want [lp-sess-hit] with rdep=1 comments=1", driven)
+		}
+
+		orderedSQL, orderedArgs := sqlbuild.SearchCountsSQL(
+			sqlbuild.IssuesFilterTables,
+			[]string{"lp-sess-parent", "lp-sess-hit", "lp-sess-blocker"},
+			"", "ORDER BY i.id ASC", "", true, hyd,
+		)
+		oRows, err := tx.QueryContext(ctx, orderedSQL, orderedArgs...)
+		if err != nil {
+			t.Fatalf("ordered by-IDs failed: %v\nSQL:\n%s", err, orderedSQL)
+		}
+		defer func() { _ = oRows.Close() }()
+		var orderedIDs []string
+		for oRows.Next() {
+			iwc, err := issueops.ScanReadyWorkRowWithCounts(oRows, hyd)
+			if err != nil {
+				t.Fatalf("ScanReadyWorkRowWithCounts: %v", err)
+			}
+			orderedIDs = append(orderedIDs, iwc.Issue.ID)
+		}
+		if err := oRows.Err(); err != nil {
+			t.Fatalf("oRows.Err: %v", err)
+		}
+		if len(orderedIDs) != 3 || orderedIDs[0] != "lp-sess-blocker" || orderedIDs[1] != "lp-sess-hit" || orderedIDs[2] != "lp-sess-parent" {
+			t.Fatalf("orderedIDs = %v, want [lp-sess-blocker lp-sess-hit lp-sess-parent]", orderedIDs)
+		}
+	})
+
+	// 9. Fable Note 6: plain SearchIssuesInTx with label + Limit=0 joins leases
+	// and must still drive from [labels.label] -> [issues.id] -> [leases].
+	t.Run("plain SearchIssuesInTx with label and leases stays label-driven", func(t *testing.T) {
+		rec := &sqlRecorderDBTX{DBTX: tx}
+		got, err := issueops.SearchIssuesInTx(ctx, rec, "", types.IssueFilter{
+			Labels:        []string{"gc:session"},
+			ExcludeStatus: []types.Status{types.StatusClosed},
+			SkipWisps:     true,
+		})
+		if err != nil {
+			t.Fatalf("SearchIssuesInTx: %v", err)
+		}
+		if len(got) != 1 || got[0].ID != "lp-sess-hit" {
+			t.Fatalf("got %d rows (%v), want [lp-sess-hit]", len(got), got)
+		}
+		sawLabelScan := false
+		for _, st := range rec.stmts {
+			if strings.Contains(st.query, "FROM labels label_filter_0") {
+				sawLabelScan = true
+				plan := explainPlanLines(t, ctx, db, st.query, st.args...)
+				if strings.Contains(plan, "index: [issues.is_blocked,issues.status]") {
+					t.Errorf("plain label search scanned open issues:\nSQL:\n%s\nPLAN:\n%s", st.query, plan)
+				}
+				if !strings.Contains(plan, "index: [labels.label]") || !strings.Contains(plan, "index: [issues.id]") {
+					t.Errorf("plain label search must drive [labels.label] -> [issues.id]; plan:\n%s", plan)
+				}
+			}
+		}
+		if !sawLabelScan {
+			t.Fatal("expected label-driven query in SearchIssuesInTx")
+		}
+	})
+
+	// 10. Opus F2 / Fable Finding 3: zero-row match on a broken database missing
+	// comments or wisp_comments must still return a missing-table error.
+	t.Run("zero-row counts search and ready fail loudly when side table is missing", func(t *testing.T) {
+		broken := newTestEnv(t, "lpz")
+		broken.exec(t, ctx, "RENAME TABLE comments TO comments_renamed_away")
+
+		bDB, bCleanup, err := embeddeddolt.OpenSQL(ctx, broken.dataDir, broken.database, "main")
+		if err != nil {
+			t.Fatalf("OpenSQL: %v", err)
+		}
+		defer bCleanup()
+
+		bTx, err := bDB.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("BeginTx: %v", err)
+		}
+		defer func() { _ = bTx.Rollback() }()
+
+		if got, err := issueops.SearchIssuesWithCountsInTx(ctx, bTx, "", types.IssueFilter{
+			Labels:    []string{"nonexistent-label"},
+			Limit:     50,
+			SkipWisps: true,
+		}); err == nil {
+			t.Fatalf("zero-row bounded counts search hid missing comments table, returned %d rows", len(got))
+		}
+		if got, err := issueops.SearchIssuesWithCountsInTx(ctx, bTx, "", types.IssueFilter{
+			Labels:    []string{"nonexistent-label"},
+			SkipWisps: true,
+		}); err == nil {
+			t.Fatalf("zero-row unbounded counts search hid missing comments table, returned %d rows", len(got))
+		}
+		if got, err := issueops.GetReadyWorkWithCountsInTx(ctx, bTx, types.WorkFilter{
+			Labels:          []string{"nonexistent-label"},
+			IncludeDeferred: true,
+		}); err == nil {
+			t.Fatalf("zero-row unbounded label ready hid missing comments table, returned %d rows", len(got))
+		}
+		if got, _, err := issueops.GetReadyWorkWithCountsAndTotalInTx(ctx, bTx, types.WorkFilter{
+			Labels:          []string{"nonexistent-label"},
+			IncludeDeferred: true,
+			Limit:           10,
+		}); err == nil {
+			t.Fatalf("zero-row bounded label ready hid missing comments table, returned %d rows", len(got))
+		}
+	})
 }

@@ -477,6 +477,7 @@ func searchTableInTxT[T any](ctx context.Context, tx DBTX, query string, filter 
 	selectKeyword := plan.SelectKeyword()
 	fromSQL := plan.FromSQL
 	if proj.joinLeases {
+		selectKeyword = plan.SelectKeywordWithLeases()
 		fromSQL += " " + sqlbuild.LeaseJoin(tables.Main)
 	}
 

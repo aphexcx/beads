@@ -130,27 +130,109 @@ func runFilterSearchQueryInTx(ctx context.Context, tx DBTX, query string, filter
 	if eff > 0 && !goSideSort {
 		limitSQL = fmt.Sprintf("LIMIT %d", eff)
 	}
-	orderBy := sqlbuild.OrderBy(filter.SortBy, filter.SortDesc, tables.Main)
+	hyd := hydrationFor(filter)
 
-	// Two-phase execution: select the matched, ordered, limited IDs first
-	// (driving from the label index when label filters are present), then
-	// hydrate labels/dependencies/comments/leases ONLY for those matched IDs
-	// via SearchCountsSQL's by-IDs form. This avoids materializing whole-table
-	// GROUP BY subqueries over labels/dependencies/comments for every list.
+	// Path 1: Small bounded SQL-ordered search (eff <= CountsByIDFallbackThreshold).
+	// Ordered ID scan -> single-batch JSON_TABLE hydration; never falls back to
+	// whole-table GROUP BY.
+	if eff > 0 && eff <= sqlbuild.CountsByIDFallbackThreshold && !goSideSort {
+		orderBy := sqlbuild.OrderBy(filter.SortBy, filter.SortDesc, tables.Main)
+		//nolint:gosec // G201: SQL fragments are built from fixed table/column names and parameterized filters.
+		idSQL := fmt.Sprintf("%s%s.id FROM %s %s %s %s",
+			plan.SelectKeyword(), tables.Main, plan.FromSQL, whereSQL, orderBy, limitSQL)
+		pageIDs, err := querySearchIssueIDsInTx(ctx, tx, tables.Main, idSQL, args)
+		if err != nil {
+			return nil, err
+		}
+		if len(pageIDs) == 0 {
+			if err := probeCountsSideTablesInTx(ctx, tx, tables, includeWispReverseDeps, hyd); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		}
+		return hydrateSearchCountsByIDsInTx(ctx, tx, tables, pageIDs, includeWispReverseDeps, hyd)
+	}
+
+	// Path 2: Go-side sort ("id"). SQL cannot order this key, so scan the
+	// complete matching ID set without a LIMIT, sort and trim in Go, then
+	// hydrate by IDs (<= threshold) or fall back to the single-statement
+	// predicate form (> threshold).
+	if goSideSort {
+		//nolint:gosec // G201: SQL fragments are built from fixed table/column names and parameterized filters.
+		idSQL := fmt.Sprintf("%s%s.id FROM %s %s",
+			plan.SelectKeyword(), tables.Main, plan.FromSQL, whereSQL)
+		pageIDs, err := querySearchIssueIDsInTx(ctx, tx, tables.Main, idSQL, args)
+		if err != nil {
+			return nil, err
+		}
+		pageIDs = goSideSortAndTrim(pageIDs, func(id string) string { return id }, filter.SortDesc, eff)
+		if len(pageIDs) == 0 {
+			if err := probeCountsSideTablesInTx(ctx, tx, tables, includeWispReverseDeps, hyd); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		}
+		if len(pageIDs) <= sqlbuild.CountsByIDFallbackThreshold {
+			return hydrateSearchCountsByIDsInTx(ctx, tx, tables, pageIDs, includeWispReverseDeps, hyd)
+		}
+		countsSQL := sqlbuild.SearchCountsSQLWithDriver(tables, plan.SelectKeyword(), plan.FromSQL, whereSQL, "", "", includeWispReverseDeps, hyd)
+		out, err := scanCountsRowsInTx(ctx, tx, tables.Main, countsSQL, args, hyd)
+		if err != nil {
+			return nil, err
+		}
+		return goSideSortAndTrim(out, func(iwc *types.IssueWithCounts) string { return iwc.Issue.ID }, filter.SortDesc, eff), nil
+	}
+
+	// Path 3: Unbounded or large-limit SQL-ordered search (eff == 0 or
+	// eff > CountsByIDFallbackThreshold). Run a cheap unordered LIMIT
+	// threshold+1 probe first:
+	//   - 0 matches: verify side tables exist and return empty (avoids scanning
+	//     side tables on empty planes such as issues when querying open messages).
+	//   - 1..threshold matches: complete set fits in one ordered JSON_TABLE batch
+	//     (2 statements total, e.g. narrow lane hooks with --limit 0).
+	//   - >threshold matches: fall back to the single-statement predicate form
+	//     (keeping label-first driving when active) so multi-thousand-row dumps
+	//     avoid multi-batch random B-tree lookups.
 	//nolint:gosec // G201: SQL fragments are built from fixed table/column names and parameterized filters.
-	idSQL := fmt.Sprintf("%s%s.id FROM %s %s %s %s",
-		plan.SelectKeyword(), tables.Main, plan.FromSQL, whereSQL, orderBy, limitSQL)
-	pageIDs, err := querySearchIssueIDsInTx(ctx, tx, tables.Main, idSQL, args)
+	probeSQL := fmt.Sprintf("%s%s.id FROM %s %s LIMIT %d",
+		plan.SelectKeyword(), tables.Main, plan.FromSQL, whereSQL, sqlbuild.CountsByIDFallbackThreshold+1)
+	probeIDs, err := querySearchIssueIDsInTx(ctx, tx, tables.Main, probeSQL, args)
 	if err != nil {
 		return nil, err
 	}
-	if goSideSort {
-		pageIDs = goSideSortAndTrim(pageIDs, func(id string) string { return id }, filter.SortDesc, eff)
-	}
-	if len(pageIDs) == 0 {
+	if len(probeIDs) == 0 {
+		if err := probeCountsSideTablesInTx(ctx, tx, tables, includeWispReverseDeps, hyd); err != nil {
+			return nil, err
+		}
 		return nil, nil
 	}
-	return hydrateSearchCountsByIDsInTx(ctx, tx, tables, pageIDs, includeWispReverseDeps, hydrationFor(filter))
+	orderByI := sqlbuild.OrderBy(filter.SortBy, filter.SortDesc, "i")
+	if len(probeIDs) <= sqlbuild.CountsByIDFallbackThreshold {
+		countsSQL, idArgs := sqlbuild.SearchCountsSQL(tables, probeIDs, "", orderByI, limitSQL, includeWispReverseDeps, hyd)
+		return scanCountsRowsInTx(ctx, tx, tables.Main, countsSQL, idArgs, hyd)
+	}
+	countsSQL := sqlbuild.SearchCountsSQLWithDriver(tables, plan.SelectKeyword(), plan.FromSQL, whereSQL, orderByI, limitSQL, includeWispReverseDeps, hyd)
+	return scanCountsRowsInTx(ctx, tx, tables.Main, countsSQL, args, hyd)
+}
+
+// probeCountsSideTablesInTx runs a zero-row query referencing every side table
+// SearchCountsSQL reads so a zero-row match on a broken database still fails
+// loudly instead of hiding missing leases/labels/dependencies/comments tables.
+//
+//nolint:gosec // G201: probe SQL is built from fixed table constants only.
+func probeCountsSideTablesInTx(ctx context.Context, tx DBTX, tables FilterTables, includeWispReverseDeps bool, hyd sqlbuild.CountsHydration) error {
+	probeSQL := sqlbuild.CountsSideTablesProbeSQL(tables, includeWispReverseDeps, hyd)
+	rows, err := tx.QueryContext(ctx, probeSQL)
+	if err != nil {
+		return fmt.Errorf("search count %s: %w", tables.Main, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("search count %s: rows: %w", tables.Main, err)
+	}
+	return nil
 }
 
 // querySearchIssueIDsInTx executes a narrow ID-selection query and returns

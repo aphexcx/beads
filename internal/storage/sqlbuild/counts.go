@@ -3,6 +3,7 @@ package sqlbuild
 import (
 	"encoding/json"
 	"fmt"
+	"strings"
 )
 
 // ReadyWorkIssueColumns is IssueSelectColumns qualified with the "i." alias
@@ -132,10 +133,50 @@ func (h CountsHydration) IssueColumns() string {
 // has probed that the table exists (includeWispReverseDeps).
 //
 // hyd selects which aggregates are computed at all; see CountsHydration.
+// CountsSideTablesProbeSQL renders a zero-row query that references every side
+// table SearchCountsSQL touches for (tables, includeWispReverseDeps, hyd) aside
+// from tables.Main (already queried in Phase 1). Two-phase counts callers run
+// this when Phase 1 matches zero IDs so a missing side table (leases, labels,
+// dependencies, comments, or their wisp twins) still returns a table-not-found
+// error instead of silently answering empty.
+func CountsSideTablesProbeSQL(tables FilterTables, includeWispReverseDeps bool, hyd CountsHydration) string {
+	seen := map[string]bool{tables.Main: true}
+	var arms []string
+	add := func(table string) {
+		if table == "" || seen[table] {
+			return
+		}
+		seen[table] = true
+		arms = append(arms, fmt.Sprintf("SELECT 1 FROM %s WHERE 1 = 0", table))
+	}
+	add("leases")
+	if !hyd.SkipLabels {
+		add(tables.Labels)
+	}
+	add(tables.Dependencies)
+	if !hyd.SkipCounts {
+		add("dependencies")
+		if includeWispReverseDeps {
+			add("wisp_dependencies")
+		}
+		add(tables.Comments)
+	}
+	return strings.Join(arms, " UNION ALL ")
+}
+
 func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, limitSQL string, includeWispReverseDeps bool, hyd CountsHydration) (string, []any) {
 	if len(ids) > 0 {
-		return searchCountsByIDsSQL(tables, ids, includeWispReverseDeps, hyd)
+		return searchCountsByIDsSQL(tables, ids, orderBySQL, limitSQL, includeWispReverseDeps, hyd)
 	}
+	return SearchCountsSQLWithDriver(tables, "", "", whereSQL, orderBySQL, limitSQL, includeWispReverseDeps, hyd), nil
+}
+
+// SearchCountsSQLWithDriver renders SearchCountsSQL's predicate form with an
+// optional custom driver (such as a label-driven JOIN from
+// BuildLabelDrivenSearch or BuildLabelDrivenReady). When fromSQL is empty or
+// equals tables.Main, it renders the standard plain or derived main-table
+// driver identically to SearchCountsSQL.
+func SearchCountsSQLWithDriver(tables FilterTables, selectKeyword, fromSQL, whereSQL, orderBySQL, limitSQL string, includeWispReverseDeps bool, hyd CountsHydration) string {
 
 	reverseBlockerSelect := fmt.Sprintf(`
 				SELECT %s AS dep_id
@@ -194,12 +235,22 @@ func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, li
 		countsJoins = ""
 	}
 
-	// Predicate form with a filter: whereSQL filters the main table inside a
-	// derived table so the aggregate joins drive off the already-narrowed set;
-	// ORDER BY and LIMIT stay outer, after the joins. Empty whereSQL keeps the
-	// plain driver.
+	// Predicate form with a filter or label-driven JOIN: filter/drive the main
+	// table inside a derived table so the aggregate joins drive off the
+	// already-narrowed set; ORDER BY and LIMIT stay outer, after the joins.
+	// Empty whereSQL with a plain main table keeps the plain driver.
 	driverSQL := fmt.Sprintf("%s i", tables.Main)
-	if whereSQL != "" {
+	switch {
+	case fromSQL != "" && fromSQL != tables.Main:
+		if selectKeyword == "" {
+			selectKeyword = "SELECT "
+		}
+		driverSQL = fmt.Sprintf(`(
+			%s%s.*
+			FROM %s
+			%s
+		) i`, selectKeyword, tables.Main, fromSQL, whereSQL)
+	case whereSQL != "":
 		driverSQL = fmt.Sprintf(`(
 			SELECT i.*
 			FROM %s i
@@ -244,7 +295,7 @@ func SearchCountsSQL(tables FilterTables, ids []string, whereSQL, orderBySQL, li
 		outerClause,
 	)
 
-	return sqlText, nil
+	return sqlText
 }
 
 // idListJSONTable expands a deduplicated JSON string array parameter into a
@@ -272,7 +323,7 @@ func encodeIDListJSON(ids []string) string {
 	return string(b)
 }
 
-func searchCountsByIDsSQL(tables FilterTables, ids []string, includeWispReverseDeps bool, hyd CountsHydration) (string, []any) {
+func searchCountsByIDsSQL(tables FilterTables, ids []string, orderBySQL, limitSQL string, includeWispReverseDeps bool, hyd CountsHydration) (string, []any) {
 	idsJSON := encodeIDListJSON(ids)
 
 	labelsSelect := "l.labels_json AS labels_json"
@@ -354,6 +405,10 @@ func searchCountsByIDsSQL(tables FilterTables, ids []string, includeWispReverseD
 		idListJSONTable,
 		tables.Dependencies,
 	)
+	outerClause := strings.TrimSpace(orderBySQL + " " + limitSQL)
+	if outerClause != "" {
+		sqlText += "\t\t" + outerClause + "\n"
+	}
 
 	// args follow left-to-right placeholder order in sqlText:
 	// driver, labels (unless skipped), rc dependencies (3 arms) + rc wisp (3

@@ -2,11 +2,13 @@ package db
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	sqlmock "github.com/DATA-DOG/go-sqlmock"
 
 	"github.com/steveyegge/beads/internal/storage/domain"
+	"github.com/steveyegge/beads/internal/storage/sqlbuild"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -88,5 +90,60 @@ func TestSearchCountsUnionUnrelatedErrorPropagates(t *testing.T) {
 	boom := errors.New("connection refused")
 	if _, _, err := unionCountsOverBrokenWispPlane(t, boom); !errors.Is(err, boom) {
 		t.Fatalf("counted search did not propagate a failed hydration: %v", err)
+	}
+}
+
+// TestSearchCountsSinglePlaneZeroRowBrokenTableIsAnError pins that
+// runFilterSearchQuery probes side tables when Phase 1 matches zero rows so a
+// missing comments/leases/labels table cannot be hidden behind an empty page.
+func TestSearchCountsSinglePlaneZeroRowBrokenTableIsAnError(t *testing.T) {
+	for _, missing := range []string{"comments", "leases", "labels"} {
+		t.Run("issues/"+missing, func(t *testing.T) {
+			mock, repo := newMockRepo(t)
+			gone := missingTable(missing)
+			mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).
+				WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+			mock.ExpectQuery(`(?s)SELECT issues\.id FROM issues.*LIMIT 1001`).
+				WillReturnRows(sqlmock.NewRows([]string{"id"}))
+			mock.ExpectQuery(`SELECT 1 FROM leases WHERE 1 = 0`).
+				WillReturnError(gone)
+
+			_, err := repo.searchAcrossIssuesAndWispsWithCounts(t.Context(), "", types.IssueFilter{SkipWisps: true})
+			if !errors.Is(err, gone) {
+				t.Fatalf("missing %s on zero-row single-plane search: err = %v", missing, err)
+			}
+		})
+	}
+}
+
+// TestSearchCountsSinglePlaneLargeResultFallsBackToPredicateForm verifies that
+// runFilterSearchQuery falls back to the single-statement predicate mega-query
+// when the unordered probe exceeds CountsByIDFallbackThreshold.
+func TestSearchCountsSinglePlaneLargeResultFallsBackToPredicateForm(t *testing.T) {
+	mock, repo := newMockRepo(t)
+	probeRows := sqlmock.NewRows([]string{"id"})
+	for i := 0; i <= sqlbuild.CountsByIDFallbackThreshold; i++ {
+		probeRows.AddRow(fmt.Sprintf("bd-%04d", i))
+	}
+	mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).
+		WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+	mock.ExpectQuery(`(?s)SELECT issues\.id FROM issues.*LIMIT 1001`).
+		WillReturnRows(probeRows)
+	mock.ExpectQuery(`(?s)FROM \(\s*SELECT i\.\*\s+FROM issues i.*ORDER BY i\.priority ASC`).
+		WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+	statusOpen := types.StatusOpen
+	page, err := repo.searchAcrossIssuesAndWispsWithCounts(t.Context(), "", types.IssueFilter{
+		Status:    &statusOpen,
+		SkipWisps: true,
+	})
+	if err != nil {
+		t.Fatalf("searchAcrossIssuesAndWispsWithCounts: %v", err)
+	}
+	if len(page.Items) != 0 {
+		t.Fatalf("got %d items, want 0", len(page.Items))
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatalf("unmet sql expectations: %v", err)
 	}
 }

@@ -112,6 +112,14 @@ const QueryBatchSize = 200
 // large unfiltered lists.
 const CountsHydrationBatchSize = 2000
 
+// CountsByIDFallbackThreshold is the cardinality ceiling for two-phase by-IDs
+// counts hydration on unbounded or large-limit queries. Up to 1,000 matches
+// hydrate in a single indexed JSON_TABLE batch without scanning full side
+// tables; beyond 1,000 matches (e.g. multi-thousand-row message dumps), a
+// single-statement predicate mega-query avoids multi-batch random B-tree seeks
+// and matches or beats plain predicate performance.
+const CountsByIDFallbackThreshold = 1000
+
 // QualifyColumns prefixes every column in a comma-separated list (e.g.
 // IssueSelectColumns) with the given table qualifier such as "i.".
 func QualifyColumns(columns, prefix string) string {
