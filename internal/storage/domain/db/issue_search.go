@@ -146,13 +146,10 @@ func (r *issueSQLRepositoryImpl) buildUnionSubquery(query string, filter types.I
 	if len(whereClauses) > 0 {
 		whereSQL = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
-	selectKw := "SELECT"
-	if plan.Distinct {
-		selectKw = "SELECT DISTINCT"
-	}
+	selectKw := plan.SelectKeyword()
 	//nolint:gosec // G201: srcTag is a hardcoded 'i' or 'w'; fromSQL/whereSQL/legWindow composed from fixed table names, sort aliases and ? placeholders.
-	sub := fmt.Sprintf("%s id, '%s' AS src, %s FROM %s %s %s",
-		selectKw, srcTag, unionSortColumnsSQL, plan.FromSQL, whereSQL, legWindow)
+	sub := fmt.Sprintf("%s%s.id, '%s' AS src, %s FROM %s %s %s",
+		selectKw, tables.Main, srcTag, unionSortColumnsSQL, plan.FromSQL, whereSQL, legWindow)
 	return sub, args, nil
 }
 
@@ -240,10 +237,7 @@ func (r *issueSQLRepositoryImpl) searchTable(ctx context.Context, query string, 
 		whereSQL = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
 
-	selectKw := "SELECT "
-	if plan.Distinct {
-		selectKw = "SELECT DISTINCT "
-	}
+	selectKw := plan.SelectKeyword()
 
 	if filter.Limit > 0 && !filter.NoIDShrink {
 		ids, hasMore, err := r.scanFilterIDs(ctx, selectKw, plan.FromSQL, whereSQL, args, filter, tables)
@@ -265,7 +259,7 @@ func (r *issueSQLRepositoryImpl) searchTable(ctx context.Context, query string, 
 
 	//nolint:gosec // G201: SQL fragments from fixed table names and parameterized filters.
 	querySQL := fmt.Sprintf(`%s%s FROM %s %s %s %s %s`,
-		selectKw, issueSelectColumns, plan.FromSQL, sqlbuild.LeaseJoin(tables.Main), whereSQL, orderBy, window.sql)
+		plan.SelectKeywordWithLeases(), issueSelectColumns, plan.FromSQL, sqlbuild.LeaseJoin(tables.Main), whereSQL, orderBy, window.sql)
 
 	rows, err := r.runner.QueryContext(ctx, querySQL, args...)
 	if err != nil {

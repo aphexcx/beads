@@ -15,15 +15,19 @@ import (
 )
 
 type readyWorkPredicates struct {
-	whereSQL string
+	selectKeyword string
+	fromSQL       string
+	whereSQL      string
 	// whereArgs binds only the WHERE placeholders (no ORDER BY params); it is
 	// what a bare COUNT(*) over the ready predicate needs. args carries the
 	// WHERE params followed by the ORDER BY params for the full page query.
 	whereArgs        []interface{}
 	orderBySQL       string
+	orderByArgs      []interface{}
 	limitSQL         string
 	args             []interface{}
 	deferredChildIDs []string
+	hasLabelFilter   bool
 }
 
 func readyWorkPageSize(limit int) int {
@@ -79,10 +83,12 @@ func buildReadyWorkPredicates(ctx context.Context, tx DBTX, filter types.WorkFil
 // deferred-parent children and parent descendants once per transaction
 // instead of once per family.
 func buildReadyWorkPredicatesFrom(filter types.WorkFilter, tables FilterTables, inputs sqlbuild.ReadyWorkWhereInputs) (*readyWorkPredicates, error) {
-	whereSQL, whereArgs, err := sqlbuild.BuildReadyWorkWhere(filter, tables, inputs)
+	plan := sqlbuild.BuildLabelDrivenReady(filter, tables)
+	whereSQL, whereArgs, err := sqlbuild.BuildReadyWorkWhere(plan.Filter, tables, inputs)
 	if err != nil {
 		return nil, err
 	}
+	whereSQL, whereArgs = plan.ApplyWhere(whereSQL, whereArgs)
 
 	orderBy := buildReadyWorkOrder(filter.SortPolicy)
 	args := make([]interface{}, 0, len(whereArgs)+len(orderBy.Args))
@@ -95,12 +101,16 @@ func buildReadyWorkPredicatesFrom(filter types.WorkFilter, tables FilterTables, 
 	}
 
 	return &readyWorkPredicates{
+		selectKeyword:    plan.SelectKeyword(),
+		fromSQL:          plan.FromSQL,
 		whereSQL:         whereSQL,
 		whereArgs:        whereArgs,
 		orderBySQL:       orderBy.SQL,
+		orderByArgs:      orderBy.Args,
 		limitSQL:         limitSQL,
 		args:             args,
 		deferredChildIDs: inputs.DeferredChildIDs,
+		hasLabelFilter:   len(filter.Labels) > 0 || len(filter.LabelsAny) > 0,
 	}, nil
 }
 
@@ -117,11 +127,11 @@ func GetReadyWorkInTx(
 
 	//nolint:gosec // G201: fragments are hardcoded; only ? placeholders carry user input.
 	query := fmt.Sprintf(`
-		SELECT id FROM issues
+		%sid FROM %s
 		%s
 		%s
 		%s
-	`, preds.whereSQL, preds.orderBySQL, preds.limitSQL)
+	`, preds.selectKeyword, preds.fromSQL, preds.whereSQL, preds.orderBySQL, preds.limitSQL)
 
 	issueIDs, err := queryReadyIssueIDPage(ctx, tx, query, preds.args)
 	if err != nil {
@@ -273,10 +283,7 @@ func queryReadyWispIssueIDPage(ctx context.Context, tx DBTX, filter types.IssueF
 		whereSQL = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
 
-	selectSQL := "SELECT "
-	if plan.Distinct {
-		selectSQL = "SELECT DISTINCT "
-	}
+	selectSQL := plan.SelectKeyword()
 	args = append(args, orderBy.Args...)
 	//nolint:gosec // G201: SQL fragments are fixed table/column names and parameterized filters; limit/offset are ints.
 	query := fmt.Sprintf(`%sid FROM %s %s %s LIMIT %d OFFSET %d`,

@@ -104,6 +104,22 @@ func LeaseJoin(tableRef string) string {
 // WHERE fragments.
 const QueryBatchSize = 200
 
+// CountsHydrationBatchSize bounds each JSON_TABLE batch passed to
+// SearchCountsSQL's by-IDs form. Unlike IN-list placeholders (whose Dolt
+// analyzer range-building cost is super-linear), JSON_TABLE binds one JSON
+// parameter per join site and executes as an indexed LookupJoin, so 2,000 IDs
+// per batch keeps packet size small while avoiding per-batch round trips on
+// large unfiltered lists.
+const CountsHydrationBatchSize = 2000
+
+// CountsByIDFallbackThreshold is the cardinality ceiling for two-phase by-IDs
+// counts hydration on unbounded or large-limit queries. Up to 1,000 matches
+// hydrate in a single indexed JSON_TABLE batch without scanning full side
+// tables; beyond 1,000 matches (e.g. multi-thousand-row message dumps), a
+// single-statement predicate mega-query avoids multi-batch random B-tree seeks
+// and matches or beats plain predicate performance.
+const CountsByIDFallbackThreshold = 1000
+
 // QualifyColumns prefixes every column in a comma-separated list (e.g.
 // IssueSelectColumns) with the given table qualifier such as "i.".
 func QualifyColumns(columns, prefix string) string {

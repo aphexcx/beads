@@ -26,8 +26,8 @@ func (r *issueSQLRepositoryImpl) getReadyWorkIDPage(ctx context.Context, filter 
 
 	//nolint:gosec // G201: whereSQL composed from hardcoded fragments and ? placeholders.
 	issueSub := fmt.Sprintf(
-		"SELECT id, 'i' AS src, %s FROM issues %s",
-		unionSortColumnsSQL, issuePreds.whereSQL,
+		"%s%s.id, 'i' AS src, %s FROM %s %s",
+		issuePreds.selectKeyword, issuesFilterTables.Main, unionSortColumnsSQL, issuePreds.fromSQL, issuePreds.whereSQL,
 	)
 	subqueries = append(subqueries, issueSub)
 	allArgs = append(allArgs, issuePreds.args...)
@@ -43,8 +43,8 @@ func (r *issueSQLRepositoryImpl) getReadyWorkIDPage(ctx context.Context, filter 
 		}
 		//nolint:gosec // G201: whereSQL composed from hardcoded fragments and ? placeholders.
 		wispSub := fmt.Sprintf(
-			"SELECT id, 'w' AS src, %s FROM wisps %s",
-			unionSortColumnsSQL, wispPreds.whereSQL,
+			"%s%s.id, 'w' AS src, %s FROM %s %s",
+			wispPreds.selectKeyword, wispsFilterTables.Main, unionSortColumnsSQL, wispPreds.fromSQL, wispPreds.whereSQL,
 		)
 		subqueries = append(subqueries, wispSub)
 		allArgs = append(allArgs, wispPreds.args...)

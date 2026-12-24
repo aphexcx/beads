@@ -12,8 +12,10 @@ import (
 )
 
 type readyWorkPredicates struct {
-	whereSQL string
-	args     []any
+	selectKeyword string
+	fromSQL       string
+	whereSQL      string
+	args          []any
 }
 
 // buildReadyWorkOrder orders by the sort_* aliases projected by
@@ -50,11 +52,18 @@ func (r *issueSQLRepositoryImpl) buildReadyWorkPredicates(ctx context.Context, f
 		inputs.ParentDescendantIDs = descendantIDs
 	}
 
-	whereSQL, args, err := sqlbuild.BuildReadyWorkWhere(filter, tables, inputs)
+	plan := sqlbuild.BuildLabelDrivenReady(filter, tables)
+	whereSQL, args, err := sqlbuild.BuildReadyWorkWhere(plan.Filter, tables, inputs)
 	if err != nil {
 		return nil, err
 	}
-	return &readyWorkPredicates{whereSQL: whereSQL, args: args}, nil
+	whereSQL, args = plan.ApplyWhere(whereSQL, args)
+	return &readyWorkPredicates{
+		selectKeyword: plan.SelectKeyword(),
+		fromSQL:       plan.FromSQL,
+		whereSQL:      whereSQL,
+		args:          args,
+	}, nil
 }
 
 // staleBlockedIDs reads sqlbuild.StaleBlockedIDsSQL for one table family:

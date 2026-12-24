@@ -16,9 +16,13 @@ package db
 // Read paths only: the DeleteAllForIDs loops keep their own deleteBatchSize
 // and are deliberately left open-coded.
 func forEachIDBatch(ids []string, fn func(batch []string) error) error {
+	return forEachIDBatchSized(ids, queryBatchSize, fn)
+}
+
+func forEachIDBatchSized(ids []string, batchSize int, fn func(batch []string) error) error {
 	ids = distinctIDs(ids)
-	for start := 0; start < len(ids); start += queryBatchSize {
-		end := start + queryBatchSize
+	for start := 0; start < len(ids); start += batchSize {
+		end := start + batchSize
 		if end > len(ids) {
 			end = len(ids)
 		}
