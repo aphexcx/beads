@@ -13,6 +13,17 @@ import (
 	"github.com/steveyegge/beads/internal/testutil"
 )
 
+// TestMain drops the git variables an invoking shell or git hook leaves set: a
+// GIT_DIR would route the fixture git calls in this suite, and the code under
+// test, into that repository.
+func TestMain(m *testing.M) {
+	if err := testutil.UnsetGitRepoLocationEnv(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to drop inherited git variables: %v\n", err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
 func resetFormulaSearchCaches() {
 	beads.ResetCaches()
 	git.ResetCaches()

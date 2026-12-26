@@ -6,7 +6,40 @@ if [[ -n "${BEADS_CI_TEST_ENV_SH_LOADED:-}" ]]; then
 fi
 BEADS_CI_TEST_ENV_SH_LOADED=1
 
+# Unset every variable that names the caller's git repository or carries its
+# `git -c` settings. Git exports them to the hooks it runs, and they override
+# the directory a child git runs in: with GIT_DIR left set, a test's
+# `git commit` in its own temp directory commits to the branch being pushed,
+# and its `git config` writes the config every worktree shares. git's own list
+# covers what the installed version adds; the names spelled out cover what that
+# list leaves out and a host without git. GIT_CEILING_DIRECTORIES,
+# GIT_CONFIG_GLOBAL and GIT_CONFIG_NOSYSTEM stay: they fence git in.
+beads_test_env_clear_git_repo() {
+    local name
+    for name in \
+        GIT_ALTERNATE_OBJECT_DIRECTORIES \
+        GIT_COMMON_DIR \
+        GIT_CONFIG \
+        GIT_CONFIG_COUNT \
+        GIT_CONFIG_PARAMETERS \
+        GIT_DIR \
+        GIT_INDEX_FILE \
+        GIT_NAMESPACE \
+        GIT_OBJECT_DIRECTORY \
+        GIT_PREFIX \
+        GIT_QUARANTINE_PATH \
+        GIT_SUPER_PREFIX \
+        GIT_WORK_TREE \
+        $(git rev-parse --local-env-vars 2>/dev/null || true); do
+        unset "$name"
+    done
+}
+
 beads_test_env_enter() {
+    # Before both early returns: skipping the hermetic environment is no
+    # request to let tests write into the caller's repository.
+    beads_test_env_clear_git_repo
+
     if [[ "${BEADS_TEST_ENV_DISABLE:-0}" == "1" ]]; then
         return 0
     fi

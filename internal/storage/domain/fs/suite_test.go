@@ -2,6 +2,7 @@ package fs
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -10,7 +11,19 @@ import (
 
 	"github.com/steveyegge/beads/internal/git"
 	"github.com/steveyegge/beads/internal/storage/domain"
+	"github.com/steveyegge/beads/internal/testutil/gitrepoenv"
 )
+
+// TestMain drops the git variables an invoking shell or git hook leaves set: a
+// GIT_DIR would route the fixture git calls in this suite, and the code under
+// test, into that repository.
+func TestMain(m *testing.M) {
+	if err := gitrepoenv.Unset(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to drop inherited git variables: %v\n", err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
 
 type testSuite struct {
 	suite.Suite

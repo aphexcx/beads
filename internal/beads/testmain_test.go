@@ -17,6 +17,14 @@ const suiteRootPrefix = "beads-internal-tests-"
 var suiteTempRoot string
 
 func TestMain(m *testing.M) {
+	// A GIT_DIR/GIT_WORK_TREE leaked in from the invoking shell or a git hook
+	// would route the fixture `git init`/`git config`/`git commit` calls in
+	// this suite into that repository.
+	if err := testutil.UnsetGitRepoLocationEnv(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to drop inherited git variables: %v\n", err)
+		os.Exit(1)
+	}
+
 	// Clear out the roots of earlier runs of this suite whose process is
 	// gone, before claiming one of our own. A `go test -timeout` panic skips
 	// every cleanup below AND the post-run sweep, so the servers such a run
