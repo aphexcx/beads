@@ -221,6 +221,7 @@
 40 7 TestEmbeddedRelationsLeavesTheCallersRequestAlone
 40 7 TestLoseVersionLeavesTheEpochTablesCommitted
 40 7 TestMergeAndSettleWithStrategy_ResolvesDeclinedConflict
+40 7 TestV14UpmergeDirtyRefusalAdviceForARevertedStagedChange
 
 40 8 TestArrivalSeq_EmbeddedCreateLeavesTheStampOnTheCallersIssue
 40 8 TestDeleterContract
@@ -259,6 +260,7 @@
 40 10 TestGraphCounterContract
 40 10 TestIgnoredCursorHealRespectsOperatorOverride
 40 10 TestRunInTransactionPostCommitStageFailureIsIndeterminate
+40 10 TestV14UpmergeDirtyRekeyRefusalWritesNothing
 40 10 TestVersionedHistoryOffMatchesPreStackGolden_Embedded
 40 10 TestWithPeerAuth_WarnsWhenStoredPeerSuppressesAmbientPasswordAmbient
 
@@ -568,6 +570,7 @@
 40 31 TestEventsSinceEmbedded
 40 31 TestGetLabels
 40 31 TestReadyCounterContract
+40 31 TestV14UpmergeDirtyConvergedDependencyDoesNotRefuse
 40 31 TestWithPeerAuth_KeyMismatchFailsClosed
 
 40 32 TestCurrentAddressForNeverReseedsAnAbsentStoreEpochRow
