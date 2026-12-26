@@ -2,6 +2,7 @@ package git
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"github.com/stretchr/testify/suite"
 
 	"github.com/steveyegge/beads/internal/storage/domain"
+	"github.com/steveyegge/beads/internal/testutil/gitrepoenv"
 )
 
 type testSuite struct {
@@ -60,6 +62,17 @@ func (s *testSuite) run(name string, args ...string) {
 func (s *testSuite) writeFile(rel, body string) {
 	s.T().Helper()
 	s.Require().NoError(os.WriteFile(filepath.Join(s.tmpDir, rel), []byte(body), 0600))
+}
+
+// TestMain drops the git variables an invoking shell or git hook leaves set: a
+// GIT_DIR would route the fixture git calls in this suite, and the repository
+// under test, into that repository.
+func TestMain(m *testing.M) {
+	if err := gitrepoenv.Unset(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to drop inherited git variables: %v\n", err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
 }
 
 func TestDomainGit(t *testing.T) {

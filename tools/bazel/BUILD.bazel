@@ -286,6 +286,7 @@ release_cross_build(
         "//internal/testutil/bazeltest:bazeltest",
         "//internal/testutil/credentialcmd:credentialcmd",
         "//internal/testutil/fixtures:fixtures",
+        "//internal/testutil/gitrepoenv:gitrepoenv",
         "//internal/testutil/integration:integration",
         "//internal/testutil/legacyworkspace:legacyworkspace",
         "//internal/testutil:testutil",

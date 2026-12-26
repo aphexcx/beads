@@ -27,11 +27,14 @@ lint authority used by `bd preflight` in a Beads source checkout.
 Broad Go test wrappers also source `scripts/ci/lib/test-env.sh`, which creates a
 temporary HOME/XDG/Dolt root, isolates Git global/system config, clears runtime
 Beads/Dolt environment variables, and sets `BEADS_TEST_SKIP=dolt` before tests
-run. This keeps local `make test-go` and `make ci-pr-core` results comparable to
-the fast PR-core contract even on shared agent hosts. Set
-`BEADS_TEST_ENV_RUN_DOLT=1` only when intentionally running the Dolt-dependent
-tests through these broad wrappers, or `BEADS_TEST_ENV_DISABLE=1` when debugging
-against your real local configuration.
+run. It also unsets the variables git exports to its hooks (`GIT_DIR`,
+`GIT_INDEX_FILE`, ...), with or without the rest of the isolation: they override
+the directory a test runs git in, so a suite started from a hook would commit to
+the repository being pushed. This keeps local `make test-go` and
+`make ci-pr-core` results comparable to the fast PR-core contract even on shared
+agent hosts. Set `BEADS_TEST_ENV_RUN_DOLT=1` only when intentionally running the
+Dolt-dependent tests through these broad wrappers, or `BEADS_TEST_ENV_DISABLE=1`
+when debugging against your real local configuration.
 
 The broad Go wrappers also cap package and test parallelism to `4` by default
 (`GO_TEST_PKG_PARALLEL` and `GO_TEST_PARALLEL`). This avoids turning high-core

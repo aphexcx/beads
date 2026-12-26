@@ -310,6 +310,7 @@ go_test(
         "//internal/storage/storagecontract",
         "//internal/storage/versioncontrolops",
         "//internal/testutil/bazeltest",
+        "//internal/testutil/gitrepoenv",
         "//internal/types",
         "//internal/versionedhistory",
         "//internal/workapi",

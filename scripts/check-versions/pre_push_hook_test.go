@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/steveyegge/beads/internal/testutil/bazeltest"
+	"github.com/steveyegge/beads/internal/testutil/gitrepoenv"
 )
 
 // The repository hook must keep ordinary pushes working under macOS's system
@@ -175,7 +176,7 @@ func TestPrePushHookSuiteKeysOnRemoteRef(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command(git, append([]string{"-c", "maintenance.auto=false", "-c", "gc.auto=0"}, args...)...)
 		cmd.Dir = scratch
-		cmd.Env = append(os.Environ(),
+		cmd.Env = append(gitrepoenv.Without(os.Environ()),
 			"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL="+os.DevNull,
 			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com",
 			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com",
@@ -222,7 +223,7 @@ func TestPrePushHookSuiteKeysOnRemoteRef(t *testing.T) {
 			}
 			command := exec.Command(bash, hook, "origin", "https://example.invalid/repo.git")
 			command.Dir = scratch
-			command.Env = append(os.Environ(), "PATH="+filepath.Dir(git)+":/bin:/usr/bin")
+			command.Env = append(gitrepoenv.Without(os.Environ()), "PATH="+filepath.Dir(git)+":/bin:/usr/bin")
 			command.Stdin = strings.NewReader(tc.line + "\n")
 			if output, err := command.CombinedOutput(); err != nil {
 				t.Fatalf("pre-push hook on %q: %v\n%s", tc.line, err, output)

@@ -35,6 +35,7 @@ go_test(
     env = {"BEADS_TEST_CHECK_VERSIONS": "$(rlocationpath :check-versions)"},
     deps = [
         "//internal/testutil/bazeltest",
+        "//internal/testutil/gitrepoenv",
         "//internal/versioncheck",
     ],
 )
