@@ -24,7 +24,8 @@ load("//tools/bazel:repo_subset.bzl", "repo_subset")
 # check-doc-freshness.sh's "missing document" / "path does not exist").
 
 # run_check.sh and repo_subset themselves: include and exclude patterns, the
-# checkout layout and --env (testdata/assert_tree.sh says what it expects).
+# checkout layout of two slices, one with a tree_prefix, and --env
+# (testdata/assert_tree.sh says what it expects).
 repo_subset(
     name = "run_check_fixture",
     srcs = [
@@ -47,6 +48,8 @@ sh_test(
     args = [
         "--tree",
         "$(rlocationpath :run_check_fixture)",
+        "--tree",
+        "$(rlocationpath :beads_formula_files)",
         "--env",
         "PROBE=$(rlocationpath testdata/a.txt)",
         "--",
@@ -54,6 +57,7 @@ sh_test(
     ],
     data = [
         "testdata/a.txt",
+        ":beads_formula_files",
         ":run_check_fixture",
     ],
 )
