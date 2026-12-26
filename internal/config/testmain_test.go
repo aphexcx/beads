@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/steveyegge/beads/internal/testutil/gitrepoenv"
 )
 
 // TestMain isolates tests from the repository's own `.beads/config.yaml`.
@@ -13,6 +15,13 @@ import (
 // runs from within this repo, Initialize() will walk up from CWD and load
 // the repo's tracked `.beads/config.yaml`, which may override defaults.
 func TestMain(m *testing.M) {
+	// A GIT_DIR/GIT_WORK_TREE leaked in from the invoking shell or a git hook
+	// would route the fixture git calls in this suite into that repository.
+	if err := gitrepoenv.Unset(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to drop inherited git variables: %v\n", err)
+		os.Exit(1)
+	}
+
 	tmp, err := os.MkdirTemp("", "beads-config-tests-*")
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "failed to create temp dir: %v\n", err)

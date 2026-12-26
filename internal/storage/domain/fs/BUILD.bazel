@@ -35,6 +35,7 @@ go_test(
         "//internal/git",
         "//internal/storage/backendnames",
         "//internal/storage/domain",
+        "//internal/testutil/gitrepoenv",
         "//internal/utils",
         "@com_github_stretchr_testify//require",
         "@com_github_stretchr_testify//suite",

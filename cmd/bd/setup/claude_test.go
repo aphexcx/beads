@@ -15,6 +15,7 @@ import (
 
 	"github.com/steveyegge/beads/internal/git"
 	"github.com/steveyegge/beads/internal/templates/agents"
+	"github.com/steveyegge/beads/internal/testutil/gitrepoenv"
 )
 
 func newClaudeTestEnv(t *testing.T) (claudeEnv, *bytes.Buffer, *bytes.Buffer) {
@@ -2365,7 +2366,7 @@ func TestClaudeLocalSettingsRoot(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command("git", append([]string{"-c", "maintenance.auto=false", "-c", "gc.auto=0",
 			"-c", "user.name=bd", "-c", "user.email=bd@example.com", "-c", "init.defaultBranch=main"}, args...)...)
-		cmd.Dir = dir
+		cmd.Dir, cmd.Env = dir, gitrepoenv.Without(os.Environ())
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
 		}
@@ -2478,7 +2479,7 @@ func TestDefaultClaudeEnv(t *testing.T) {
 		}
 	}
 	cmd := exec.Command("git", "init", "-q")
-	cmd.Dir = repo
+	cmd.Dir, cmd.Env = repo, gitrepoenv.Without(os.Environ())
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git init: %v\n%s", err, out)
 	}

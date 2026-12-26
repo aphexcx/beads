@@ -17,6 +17,7 @@ import (
 	"github.com/steveyegge/beads/internal/storage"
 	"github.com/steveyegge/beads/internal/storage/embeddeddolt"
 	"github.com/steveyegge/beads/internal/storage/schema"
+	"github.com/steveyegge/beads/internal/testutil/gitrepoenv"
 	"github.com/steveyegge/beads/internal/types"
 )
 
@@ -43,6 +44,14 @@ type pristineEmbeddedDoltFixture struct {
 }
 
 func TestMain(m *testing.M) {
+	// A GIT_DIR/GIT_WORK_TREE leaked in from the invoking shell or a git hook
+	// would route this suite's fixture git calls, and the ones the embedded
+	// engine makes for git remotes, into that repository.
+	if err := gitrepoenv.Unset(); err != nil {
+		fmt.Fprintln(os.Stderr, "drop inherited git variables:", err)
+		os.Exit(1)
+	}
+
 	root, err := os.MkdirTemp("", "embeddeddolt-test-fixtures-")
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "create embedded Dolt test fixture root:", err)

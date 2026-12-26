@@ -58,7 +58,7 @@ func expectColumnProbe(mock sqlmock.Sqlmock, table, column string, exists bool) 
 	if exists {
 		fields = append(fields, column)
 	}
-	mock.ExpectQuery(`^SHOW COLUMNS FROM ` + table + `$`).WillReturnRows(showColumnsRows(fields...))
+	mock.ExpectQuery("^SHOW COLUMNS FROM `" + table + "`$").WillReturnRows(showColumnsRows(fields...))
 }
 
 // expectColumnProbeNoTable mocks one columnExists call on a table that is
