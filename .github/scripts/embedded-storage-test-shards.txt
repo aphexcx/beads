@@ -567,6 +567,7 @@
 40 31 TestEmbeddedTransactionWispLifecyclePersistsDurableDependent
 40 31 TestEventsSinceEmbedded
 40 31 TestGetLabels
+40 31 TestLabelListPlanNoOpenScanOrWholeTableGroup
 40 31 TestReadyCounterContract
 40 31 TestWithPeerAuth_KeyMismatchFailsClosed
 
