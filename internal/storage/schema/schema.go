@@ -1017,9 +1017,8 @@ func migrateUpConsented(ctx context.Context, db DBConn) (int, error) {
 	// exactly as found. Planned any later, a refusal would already have
 	// dirtied dolt_ignore through the seed below, or DOLT_RESET a table the
 	// operator had staged (unstagePreExistingTables), while claiming the
-	// working set was left as found (codex gate r1 on gp-w0nu). The plan
-	// needs nothing the seed writes. The rewrites are applied after the seed
-	// commit, below. Upstream's consent gate (MigrateUp) runs before this
+	// working set was left as found. The plan needs nothing the seed writes.
+	// The rewrites are applied after the seed commit, below. Upstream's consent gate (MigrateUp) runs before this
 	// plan and reads only, so an unconsented store is refused untouched.
 	var forkRewrites []cursorRewrite
 	if needed {
@@ -1108,8 +1107,8 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, needed, seedChanged
 	//
 	// It is also committed BEFORE the fork-lineage rewrites are applied
 	// below, so the seed rows never sit uncommitted beside a cursor DELETE
-	// (boomtown, 2026-09-11, gp-w0nu, read the refused pass's debris as
-	// "dolt_ignore: modified" beside "schema_migrations: modified").
+	// (an operator read a refused pass's debris as "dolt_ignore: modified"
+	// beside "schema_migrations: modified").
 	if seedChanged {
 		if err := commitSeededDoltIgnore(ctx, db); err != nil {
 			return 0, err
@@ -1159,7 +1158,7 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, needed, seedChanged
 	// dirty aux tables here, before any migrations or rekey markers advance.
 	//
 	// There is deliberately NO failed-v53 recovery exemption here any more
-	// (gf-4c9 row 2; upstream dropped its own in #4611). The old predicate
+	// (upstream dropped its own in #4611). The old predicate
 	// cleared the whole dirty-table set when the cursor read 52, every dirty
 	// table was in an allowed list and wisp_dependencies lacked a 0053 split
 	// column — conditions an operator's ordinary uncommitted edits to issues
@@ -1240,7 +1239,9 @@ func migrateUpAfterReconcile(ctx context.Context, db DBConn, needed, seedChanged
 	// dirtyBefore goes in because that same ordering means the changed-signature
 	// guard below runs AFTER the marker is durably recorded: a re-key that wrote
 	// into a pre-existing dirty table would fail the pass once and then never
-	// retry. The re-key refuses at plan time instead, before any write.
+	// retry. The re-key refuses at plan time instead, before any write of its
+	// own; refuseDirtyTablesBeforeWrites asked for the same plan before the
+	// first write of the pass.
 	rekeyed, err := rekeyDependencyIDs(ctx, db, dirtyBefore)
 	if err != nil {
 		// The two refusals the re-key raises deliberately carry their own

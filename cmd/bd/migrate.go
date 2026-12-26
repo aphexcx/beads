@@ -643,7 +643,9 @@ func handleSchemaMigrate() error {
 			return SilentExit()
 		}
 		var dirtyErr *schema.DirtyTablesError
-		if errors.As(err, &dirtyErr) {
+		// A change that is only staged is not one a commit of the working set
+		// clears; the refusal itself names the step for it.
+		if errors.As(err, &dirtyErr) && len(dirtyErr.StagedOnly) == 0 {
 			// The dirty guard's own remedy is `bd dolt commit`, which on a
 			// shared server opens writably, hits the migrate gate, and is told
 			// to run this command — the two messages point at each other and
@@ -667,9 +669,10 @@ func handleSchemaMigrate() error {
 		// could not (gastownhall/beads#5920 review). autoMigrateOnVersionBump
 		// is the only automatic writer of bd_version, it was refused by the
 		// gate this command just satisfied, and its one-shot .local_version
-		// signal is already consumed — so without this, `bd doctor` and the
-		// git-hook health check keep reporting a version mismatch after the
-		// operator has done everything the refusal told them to.
+		// signal is consumed when this command ends (or was by an earlier
+		// one) — so without this, `bd doctor` and the git-hook health check
+		// keep reporting a version mismatch after the operator has done
+		// everything the refusal told them to.
 		stampWorkspaceVersionAfterMigrate(store)
 	}
 
