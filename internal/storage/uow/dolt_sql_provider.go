@@ -553,8 +553,10 @@ func (p *doltSQLProvider) initSchemaAttempt(ctx context.Context, database string
 			fmt.Fprintf(os.Stderr, "Warning: %v; continuing on the current schema with the saved cursor.\n", err)
 			return nil
 		}
-		if p.workingSetReconcile && warnWorkingSetReconcileRefusal(err, p.proxiedServerMode) {
-			return attachForWorkingSetReconcile(ctx, conn, database, err)
+		if p.workingSetReconcile {
+			if warning, ok := workingSetReconcileWarning(err, p.proxiedServerMode); ok {
+				return attachForWorkingSetReconcile(ctx, conn, database, err, warning)
+			}
 		}
 		var gateErr *schema.RemoteMigrateGateError
 		if errors.As(err, &gateErr) {

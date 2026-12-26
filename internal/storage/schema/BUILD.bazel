@@ -171,6 +171,7 @@ go_test(
         "converged_test.go",
         "cursor_reality_test.go",
         "dep_id_backfill_test.go",
+        "dirty_tables_preflight_test.go",
         "dolt_ignore_seed_test.go",
         "events_preflip_seed_test.go",
         "fast_forward_consent_sqlserver_test.go",

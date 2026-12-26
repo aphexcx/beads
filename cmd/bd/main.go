@@ -536,6 +536,18 @@ func isMigrateConsentCommand(cmd *cobra.Command) bool {
 	return isSchemaMigrateVerb(cmd) && !isPreviewCommand(cmd)
 }
 
+// recordsVersionAfterRun reports whether cmd writes .beads/.local_version only
+// once it has succeeded, instead of in the pre-run: `bd migrate` and
+// `bd migrate schema`, whose store open is refused when the pending migrations
+// may not run (no consent, a remote, a dirty table). A refused migrate leaves
+// the store as it found it. Had it already recorded this binary's version, the
+// file would name a version whose schema the store never reached, and the
+// next command would no longer see the upgrade it still has to finish. A
+// preview records nothing, before or after (trackBdVersionPreview).
+func recordsVersionAfterRun(cmd *cobra.Command) bool {
+	return (cmd == migrateCmd || cmd == migrateSchemaCmd) && !isPreviewCommand(cmd)
+}
+
 // forcedMigratePreviewFlag returns the name of a preview flag (--dry-run,
 // --inspect) that conflicts with --force on a forced migrate invocation, or ""
 // when there is no conflict. The combination must be rejected BEFORE the store
@@ -2052,8 +2064,10 @@ var rootCmd = &cobra.Command{
 		// A preview detects the change but must not consume it: .local_version
 		// is the one-shot signal autoMigrateOnVersionBump reads, and a preview
 		// skips that reconciliation (see below). See trackBdVersionPreview.
+		// A migrate detects it here and writes the file once it has gone
+		// through (PersistentPostRunE), so a refused one leaves it as found.
 		if policy.runMaintenance && !frozenForMaintenance {
-			if previewMode {
+			if previewMode || recordsVersionAfterRun(cmd) {
 				trackBdVersionPreview()
 			} else {
 				trackBdVersion()
@@ -2537,6 +2551,12 @@ var rootCmd = &cobra.Command{
 			closeStoreBeforeGateRelease()
 			releaseWorkspaceGates()
 		}()
+
+		// A migrate that went through records this binary's version now: cobra
+		// runs this hook only when neither the open nor the command refused.
+		if recordsVersionAfterRun(cmd) && runsPostCommandMaintenance(cmd.Name(), readonlyMode) && !commandFreeze.Frozen() {
+			trackBdVersion()
+		}
 
 		if proxiedServerMode {
 			// Retention maintenance before the provider closes: the journal

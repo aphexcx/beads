@@ -147,8 +147,12 @@ var countsEntryPoints = []countsEntryPoint{
 				WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
 			mock.ExpectQuery(`SELECT 1 FROM wisps LIMIT 1`).
 				WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-			mock.ExpectQuery(`(?s)FROM wisps i`).WillReturnError(wispErr)
-			mock.ExpectQuery(`(?s)FROM issues i`).WillReturnRows(emptyCountsRows())
+			// Zero-row wisp match still probes side tables so missing
+			// wisp_labels / wisp_comments / leases fail loudly even on empty matches.
+			mock.ExpectQuery(`(?s)SELECT wisps\.id FROM wisps`).WillReturnRows(emptyCountsRows())
+			mock.ExpectQuery(`SELECT 1 FROM leases WHERE 1 = 0`).WillReturnError(wispErr)
+			mock.ExpectQuery(`(?s)SELECT issues\.id FROM issues`).WillReturnRows(emptyCountsRows())
+			mock.ExpectQuery(`SELECT 1 FROM leases WHERE 1 = 0`).WillReturnRows(sqlmock.NewRows([]string{"1"}))
 		},
 		run: func(ctx context.Context, tx *sql.Tx) (string, error) {
 			out, err := SearchIssuesWithCountsInTx(ctx, tx, "", types.IssueFilter{Ephemeral: boolPtr(true)})
@@ -162,10 +166,12 @@ var countsEntryPoints = []countsEntryPoint{
 		prime: func(mock sqlmock.Sqlmock, wispErr error) {
 			mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).
 				WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-			mock.ExpectQuery(`(?s)FROM issues i`).WillReturnRows(emptyCountsRows())
+			mock.ExpectQuery(`(?s)SELECT issues\.id FROM issues`).WillReturnRows(emptyCountsRows())
+			mock.ExpectQuery(`SELECT 1 FROM leases WHERE 1 = 0`).WillReturnRows(sqlmock.NewRows([]string{"1"}))
 			mock.ExpectQuery(`SELECT 1 FROM wisps LIMIT 1`).
 				WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
-			mock.ExpectQuery(`(?s)FROM wisps i`).WillReturnError(wispErr)
+			mock.ExpectQuery(`(?s)SELECT wisps\.id FROM wisps`).WillReturnRows(emptyCountsRows())
+			mock.ExpectQuery(`SELECT 1 FROM leases WHERE 1 = 0`).WillReturnError(wispErr)
 		},
 		run: func(ctx context.Context, tx *sql.Tx) (string, error) {
 			out, err := SearchIssuesWithCountsInTx(ctx, tx, "", types.IssueFilter{})
@@ -363,6 +369,8 @@ func TestReadyProbeFallsBackOnPreWispDatabase(t *testing.T) {
 		primeFallback(mock)
 		mock.ExpectQuery(`^SELECT id, COUNT\(\*\) OVER \(\) FROM issues`).
 			WillReturnRows(sqlmock.NewRows([]string{"id", "total"}))
+		mock.ExpectQuery(`SELECT 1 FROM leases WHERE 1 = 0`).
+			WillReturnRows(sqlmock.NewRows([]string{"1"}))
 		filter := readyFilter()
 		filter.Limit = 1
 		out, total, err := GetReadyWorkWithCountsAndTotalInTx(context.Background(), tx, filter)
@@ -401,6 +409,52 @@ func TestReadyProbeFallsBackOnPreWispDatabase(t *testing.T) {
 		mock.ExpectQuery(readyProbeSQL).WillReturnError(boom)
 		if _, _, err := GetReadyWorkWithCountsAndTotalInTx(context.Background(), tx, readyFilter()); !errors.Is(err, boom) {
 			t.Fatalf("probe failure not propagated: %v", err)
+		}
+	})
+}
+
+// TestZeroRowLabelCountsPropagatesMissingSideTables pins that zero-row matches
+// on two-phase counts paths (bounded list, unbounded label ready, bounded ready)
+// still run CountsSideTablesProbeSQL and propagate missing side-table errors.
+func TestZeroRowLabelCountsPropagatesMissingSideTables(t *testing.T) {
+	t.Parallel()
+
+	t.Run("search_counts_bounded_zero_rows", func(t *testing.T) {
+		t.Parallel()
+		_, mock, tx := beginMockTx(t)
+		gone := tableNotFound("comments")
+		mock.ExpectQuery(`SELECT 1 FROM wisp_dependencies LIMIT 1`).
+			WillReturnRows(sqlmock.NewRows([]string{"1"}).AddRow(1))
+		mock.ExpectQuery(`(?s)FROM labels label_filter_0.*LIMIT 50`).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectQuery(`SELECT 1 FROM leases WHERE 1 = 0.*SELECT 1 FROM comments WHERE 1 = 0`).
+			WillReturnError(gone)
+
+		_, err := SearchIssuesWithCountsInTx(context.Background(), tx, "", types.IssueFilter{
+			Labels:    []string{"absent"},
+			Limit:     50,
+			SkipWisps: true,
+		})
+		if !errors.Is(err, gone) {
+			t.Fatalf("err = %v, want missing comments error", err)
+		}
+	})
+
+	t.Run("ready_counts_unbounded_label_zero_rows", func(t *testing.T) {
+		t.Parallel()
+		_, mock, tx := beginMockTx(t)
+		gone := tableNotFound("leases")
+		mock.ExpectQuery(readyProbeSQL).WillReturnRows(readyProbeRows(false, true, false, false))
+		mock.ExpectQuery(`(?s)FROM labels label_filter_0.*LIMIT 1001`).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+		mock.ExpectQuery(`SELECT 1 FROM leases WHERE 1 = 0.*SELECT 1 FROM comments WHERE 1 = 0`).
+			WillReturnError(gone)
+
+		filter := readyFilter()
+		filter.Labels = []string{"absent"}
+		_, err := GetReadyWorkWithCountsInTx(context.Background(), tx, filter)
+		if !errors.Is(err, gone) {
+			t.Fatalf("err = %v, want missing leases error", err)
 		}
 	})
 }

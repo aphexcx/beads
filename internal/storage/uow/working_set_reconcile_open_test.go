@@ -7,11 +7,14 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/DATA-DOG/go-sqlmock"
+	mysql "github.com/go-sql-driver/mysql"
 	"github.com/steveyegge/beads/internal/storage/dbproxy/proxy"
 	"github.com/steveyegge/beads/internal/storage/schema"
 	"github.com/steveyegge/beads/internal/testutil"
@@ -291,5 +294,60 @@ func TestWorkingSetReconcileOpenOfADirtyV73Store(t *testing.T) {
 	}
 	if n := dirtyV73Scalar(t, ctx, admin, database, "SELECT COUNT(*) FROM issues WHERE id = 'fx-1' AND title = 'uncommitted title'"); n != 1 {
 		t.Errorf("the committed change is gone after the migrate: %d rows, want 1", n)
+	}
+}
+
+// TestWorkingSetReconcileWarnsOnceItIsAttached: the reconcile open says it
+// continues at the current schema only once its session is on the database.
+// The warning used to come first, so an attach that failed had already
+// promised to continue, and an attach that was retried said it twice.
+func TestWorkingSetReconcileWarnsOnceItIsAttached(t *testing.T) {
+	refusal := &schema.DirtyTablesError{Tables: []string{"issues"}}
+	prev := migrateUpWithLock
+	migrateUpWithLock = func(context.Context, *sql.Conn, string, ...schema.MigrateLockOption) (int, error) {
+		return 0, refusal
+	}
+	t.Cleanup(func() { migrateUpWithLock = prev })
+
+	use := regexp.QuoteMeta("USE `beads`")
+	for _, tc := range []struct {
+		name     string
+		script   func(sqlmock.Sqlmock)
+		warnings int
+		refused  bool
+	}{
+		{name: "attached", warnings: 1, script: func(m sqlmock.Sqlmock) {
+			m.ExpectExec(use).WillReturnResult(sqlmock.NewResult(0, 0))
+		}},
+		{name: "the attach fails", refused: true, script: func(m sqlmock.Sqlmock) {
+			m.ExpectExec(use).WillReturnError(&mysql.MySQLError{Number: 1049, Message: "database not found"})
+		}},
+		{name: "the attach is retried", warnings: 1, script: func(m sqlmock.Sqlmock) {
+			m.ExpectExec(use).WillReturnError(&mysql.MySQLError{Number: 1213, Message: "serialization failure"})
+			m.ExpectExec(use).WillReturnResult(sqlmock.NewResult(0, 0))
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mockDB, mock, err := sqlmock.New()
+			if err != nil {
+				t.Fatalf("create sql mock: %v", err)
+			}
+			defer mockDB.Close()
+			tc.script(mock)
+
+			p := &doltSQLProvider{db: mockDB, workingSetReconcile: true}
+			var openErr error
+			stderr := captureStderr(t, func() { openErr = p.initSchema(context.Background(), "beads") })
+
+			if tc.refused != errors.Is(openErr, refusal) || !tc.refused && openErr != nil {
+				t.Errorf("open = %v, want the refusal back: %v", openErr, tc.refused)
+			}
+			if got := strings.Count(stderr, "Committing the working set at the current schema"); got != tc.warnings {
+				t.Errorf("the open said %d times that it continues, want %d:\n%s", got, tc.warnings, stderr)
+			}
+			if err := mock.ExpectationsWereMet(); err != nil {
+				t.Errorf("unmet SQL expectations: %v", err)
+			}
+		})
 	}
 }
