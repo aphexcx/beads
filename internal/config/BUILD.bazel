@@ -62,6 +62,7 @@ go_test(
     deps = [
         "//internal/git",
         "//internal/gitenv",
+        "//internal/testutil/gitrepoenv",
         "@com_github_spf13_viper//:viper",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ] + select({

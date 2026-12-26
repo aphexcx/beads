@@ -13,6 +13,8 @@ import (
 	"testing"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/steveyegge/beads/internal/testutil/gitrepoenv"
 )
 
 const (
@@ -62,6 +64,13 @@ type requiredSuiteFlags struct {
 // Required mode owns only compiled top-level inventory and selection. m.Run
 // remains authoritative for runtime failures, skips, and subtest dispositions.
 func TestMain(m *testing.M) {
+	// A GIT_DIR/GIT_WORK_TREE leaked in from the invoking shell or a git hook
+	// would route the fixture git calls in this suite, and in the scripts it
+	// runs, into that repository.
+	if err := gitrepoenv.Unset(); err != nil {
+		fmt.Fprintf(os.Stderr, "failed to drop inherited git variables: %v\n", err)
+		os.Exit(1)
+	}
 	if !flag.Parsed() {
 		flag.Parse()
 	}

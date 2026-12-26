@@ -228,20 +228,28 @@ func TestBuildLabelDrivenSearchUsesLabelJoins(t *testing.T) {
 
 	plan := sqlbuild.BuildLabelDrivenSearch(filter, IssuesFilterTables)
 
-	if !strings.Contains(plan.FromSQL, "JOIN labels label_filter_0 ON label_filter_0.issue_id = issues.id") {
-		t.Fatalf("fromSQL missing first label join: %s", plan.FromSQL)
+	if !strings.HasPrefix(plan.FromSQL, "(SELECT DISTINCT issue_id FROM labels WHERE label IN (?,?)) label_filter_any JOIN labels label_filter_0 ON label_filter_0.issue_id = label_filter_any.issue_id") {
+		t.Fatalf("fromSQL must lead with deduped label_filter_any -> label_filter_0: %s", plan.FromSQL)
 	}
-	if !strings.Contains(plan.FromSQL, "JOIN labels label_filter_any ON label_filter_any.issue_id = issues.id") {
-		t.Fatalf("fromSQL missing any-label join: %s", plan.FromSQL)
+	if !strings.Contains(plan.FromSQL, "JOIN labels label_filter_1 ON label_filter_1.issue_id = label_filter_any.issue_id") {
+		t.Fatalf("fromSQL missing second AND label join: %s", plan.FromSQL)
 	}
-	if got, want := strings.Join(plan.Where, " AND "), "label_filter_0.label = ? AND label_filter_1.label = ? AND label_filter_any.label IN (?, ?)"; got != want {
+	if !strings.HasSuffix(plan.FromSQL, "JOIN issues ON issues.id = label_filter_any.issue_id") {
+		t.Fatalf("fromSQL must join issues last on label_filter_any.issue_id: %s", plan.FromSQL)
+	}
+	wantHint := "/*+ JOIN_ORDER(label_filter_any, label_filter_0, label_filter_1, issues) LOOKUP_JOIN(label_filter_any, label_filter_0) LOOKUP_JOIN(label_filter_0, label_filter_1) LOOKUP_JOIN(label_filter_1, issues) */ "
+	if plan.HintSQL != wantHint {
+		t.Fatalf("HintSQL = %q, want %q", plan.HintSQL, wantHint)
+	}
+	if got, want := strings.Join(plan.Where, " AND "), "label_filter_0.label = ? AND label_filter_1.label = ?"; got != want {
 		t.Fatalf("where = %q, want %q", got, want)
 	}
-	if !reflect.DeepEqual(plan.Args, []interface{}{"bug", "urgent", "frontend", "backend"}) {
+	// FromSQL's derived label_filter_any args precede WHERE's label_filter_0/1 args.
+	if !reflect.DeepEqual(plan.Args, []interface{}{"frontend", "backend", "bug", "urgent"}) {
 		t.Fatalf("args = %#v", plan.Args)
 	}
-	if !plan.Distinct {
-		t.Fatal("Distinct = false, want true")
+	if plan.Distinct {
+		t.Fatal("Distinct = true, want false (multi-value LabelsAny is deduped inside its derived subquery)")
 	}
 	if len(plan.Filter.Labels) != 0 || len(plan.Filter.LabelsAny) != 0 {
 		t.Fatalf("label filters should be removed before generic clause build: %#v", plan.Filter)

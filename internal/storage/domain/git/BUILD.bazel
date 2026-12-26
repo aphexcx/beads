@@ -23,6 +23,7 @@ go_test(
     deps = [
         "//internal/gitenv",
         "//internal/storage/domain",
+        "//internal/testutil/gitrepoenv",
         "@com_github_stretchr_testify//require",
         "@com_github_stretchr_testify//suite",
     ],

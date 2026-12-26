@@ -438,7 +438,13 @@ gap.
 
 Tests that need a temporary repository or store should use `t.TempDir()` and
 `t.Cleanup()`. Temporary repositories must set a repository-local hooks path;
-do not inherit the developer's global hooks configuration.
+do not inherit the developer's global hooks configuration. A suite that runs git
+in them must also drop the repository its caller may have exported (`GIT_DIR`,
+`GIT_INDEX_FILE`, ...; git sets them for its hooks): call
+`testutil.UnsetGitRepoLocationEnv()` first in `TestMain`, which also covers the
+git calls of the code under test. `testutil.WithoutGitRepoLocationEnv(env)`
+covers only the one command it is given. Packages that cannot import `testutil`
+use `internal/testutil/gitrepoenv` directly.
 
 In `cmd/bd`, fresh-workspace command fixtures should call
 `isolateBeadsDirForTest(t)` before setup or dispatch. It clears inherited

@@ -21,6 +21,12 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
 
+# git exports the pushed repository to its hooks (GIT_DIR, ...). Nothing the
+# suite starts, in any mode, may inherit that: a test's git would write there.
+# shellcheck source=ci/lib/test-env.sh
+source "$repo_root/scripts/ci/lib/test-env.sh"
+beads_test_env_clear_git_repo
+
 bazel_bin="${BAZEL:-bazel}"
 make_bin="${MAKE:-make}"
 mode="${BD_PREPUSH_SUITE:-auto}"
