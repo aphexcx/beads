@@ -28,19 +28,11 @@ func (r *issueSQLRepositoryImpl) searchAcrossIssuesAndWispsWithCounts(ctx contex
 		if empty || !wispDepsExist {
 			return domain.SearchCountsPage{}, nil
 		}
-		wisps, err := r.runFilterSearchQuery(ctx, query, filter, wispsFilterTables, true)
-		if err != nil {
-			return domain.SearchCountsPage{}, err
-		}
-		return finishSearchCountsPage(wisps, filter)
+		return r.runFilterSearchQuery(ctx, query, filter, wispsFilterTables, true)
 	}
 
 	if filter.SkipWisps {
-		out, err := r.runFilterSearchQuery(ctx, query, filter, issuesFilterTables, wispDepsExist)
-		if err != nil {
-			return domain.SearchCountsPage{}, err
-		}
-		return finishSearchCountsPage(out, filter)
+		return r.runFilterSearchQuery(ctx, query, filter, issuesFilterTables, wispDepsExist)
 	}
 
 	empty, probeErr := r.wispsTableEmptyOrMissing(ctx)
@@ -48,11 +40,7 @@ func (r *issueSQLRepositoryImpl) searchAcrossIssuesAndWispsWithCounts(ctx contex
 		return domain.SearchCountsPage{}, fmt.Errorf("search issues with counts: wisp probe: %w", probeErr)
 	}
 	if empty || !wispDepsExist {
-		out, err := r.runFilterSearchQuery(ctx, query, filter, issuesFilterTables, wispDepsExist)
-		if err != nil {
-			return domain.SearchCountsPage{}, err
-		}
-		return finishSearchCountsPage(out, filter)
+		return r.runFilterSearchQuery(ctx, query, filter, issuesFilterTables, wispDepsExist)
 	}
 
 	return r.searchUnionWithCounts(ctx, query, filter, wispDepsExist)
@@ -128,15 +116,12 @@ func readyHydrationFor(filter types.WorkFilter) sqlbuild.CountsHydration {
 
 // fetchCountsByIDs hydrates counts rows for explicit IDs via the by-IDs form
 // of the counts mega-query, which also constrains every aggregate subquery to
-// the page (row order is restored by the caller from the union page). It must
-// not hand-build an id predicate for the predicate form: that form renders
-// whereSQL inside a derived subquery, so a caller-written "i."-qualified
-// clause would silently couple to the subquery's internal alias. The IDs are
-// chunked so the by-IDs form's up-to-eightfold placeholder binding stays
-// within per-statement limits (mirrors issueops.runReadyCountsInTx).
+// the matched IDs (row order is restored by the caller). IDs are chunked into
+// sqlbuild.CountsHydrationBatchSize JSON_TABLE batches (mirrors
+// issueops.hydrateSearchCountsByIDsInTx).
 func (r *issueSQLRepositoryImpl) fetchCountsByIDs(ctx context.Context, ids []string, tables filterTables, includeWispReverseDeps bool, hyd sqlbuild.CountsHydration) (map[string]*types.IssueWithCounts, error) {
 	out := make(map[string]*types.IssueWithCounts, len(ids))
-	err := forEachIDBatch(ids, func(batch []string) error {
+	err := forEachIDBatchSized(ids, sqlbuild.CountsHydrationBatchSize, func(batch []string) error {
 		countsSQL, args := sqlbuild.SearchCountsSQL(tables, batch, "", "", "", includeWispReverseDeps, hyd)
 		items, err := r.scanCountsQuery(ctx, tables, countsSQL, args, hyd)
 		if err != nil {
@@ -156,23 +141,155 @@ func (r *issueSQLRepositoryImpl) fetchCountsByIDs(ctx context.Context, ids []str
 	return out, nil
 }
 
-func (r *issueSQLRepositoryImpl) runFilterSearchQuery(ctx context.Context, query string, filter types.IssueFilter, tables filterTables, includeWispReverseDeps bool) ([]*types.IssueWithCounts, error) {
-	whereClauses, args, err := buildIssueFilterClauses(query, filter, tables)
+func (r *issueSQLRepositoryImpl) runFilterSearchQuery(ctx context.Context, query string, filter types.IssueFilter, tables filterTables, includeWispReverseDeps bool) (domain.SearchCountsPage, error) {
+	plan := buildLabelDrivenSearch(filter, tables)
+	whereClauses, args, err := buildIssueFilterClauses(query, plan.Filter, tables)
 	if err != nil {
-		return nil, err
+		return domain.SearchCountsPage{}, err
 	}
+	whereClauses, args = plan.MergeInto(whereClauses, args)
 	whereSQL := ""
 	if len(whereClauses) > 0 {
 		whereSQL = "WHERE " + strings.Join(whereClauses, " AND ")
 	}
-	orderBy := orderBySQL(filter.SortBy, filter.SortDesc, "i")
-	return r.runSearchQuery(ctx, tables, whereSQL, orderBy, searchWindowForFilter(filter).sql, args, includeWispReverseDeps, hydrationFor(filter))
+	hyd := hydrationFor(filter)
+	goSideSort := sqlbuild.IsGoSideSort(filter.SortBy)
+	window := searchWindowForFilter(filter)
+
+	// Path 1: Small bounded SQL-ordered search (Limit in 1..threshold).
+	if !goSideSort && filter.Limit > 0 && filter.Limit <= sqlbuild.CountsByIDFallbackThreshold {
+		ids, hasMore, err := r.scanFilterIDs(ctx, plan.SelectKeyword(), plan.FromSQL, whereSQL, args, filter, tables)
+		if err != nil {
+			return domain.SearchCountsPage{}, err
+		}
+		if len(ids) == 0 {
+			if err := r.probeCountsSideTables(ctx, tables, includeWispReverseDeps, hyd); err != nil {
+				return domain.SearchCountsPage{}, err
+			}
+			return domain.SearchCountsPage{HasMore: hasMore}, nil
+		}
+		byID, err := r.fetchCountsByIDs(ctx, ids, tables, includeWispReverseDeps, hyd)
+		if err != nil {
+			return domain.SearchCountsPage{}, fmt.Errorf("search count %s (hydrate): %w", tables.Main, err)
+		}
+		return domain.SearchCountsPage{Items: orderByIDs(ids, byID), HasMore: hasMore}, nil
+	}
+
+	// Path 2: Go-side sort ("id"). Scan full matching IDs without a page bound,
+	// apply window in Go, then hydrate by IDs (<=threshold) or fall back to
+	// single-statement predicate form (>threshold).
+	if goSideSort {
+		ids, hasMore, err := r.scanFilterIDs(ctx, plan.SelectKeyword(), plan.FromSQL, whereSQL, args, filter, tables)
+		if err != nil {
+			return domain.SearchCountsPage{}, err
+		}
+		if len(ids) == 0 {
+			if err := r.probeCountsSideTables(ctx, tables, includeWispReverseDeps, hyd); err != nil {
+				return domain.SearchCountsPage{}, err
+			}
+			return domain.SearchCountsPage{HasMore: hasMore}, nil
+		}
+		if len(ids) <= sqlbuild.CountsByIDFallbackThreshold {
+			byID, err := r.fetchCountsByIDs(ctx, ids, tables, includeWispReverseDeps, hyd)
+			if err != nil {
+				return domain.SearchCountsPage{}, fmt.Errorf("search count %s (hydrate): %w", tables.Main, err)
+			}
+			return domain.SearchCountsPage{Items: orderByIDs(ids, byID), HasMore: hasMore}, nil
+		}
+		countsSQL := sqlbuild.SearchCountsSQLWithDriver(tables, plan.SelectKeyword(), plan.FromSQL, whereSQL, "", window.sql, includeWispReverseDeps, hyd)
+		items, err := r.scanCountsQuery(ctx, tables, countsSQL, args, hyd)
+		if err != nil {
+			return domain.SearchCountsPage{}, err
+		}
+		sortRowsGoSide(items, func(iwc *types.IssueWithCounts) string { return iwc.Issue.ID }, filter.SortBy, filter.SortDesc)
+		items, hasMore, err = finishWindow(items, window)
+		if err != nil {
+			return domain.SearchCountsPage{}, err
+		}
+		return domain.SearchCountsPage{Items: items, HasMore: hasMore}, nil
+	}
+
+	// Path 3: Unbounded or large-limit SQL-ordered search. Probe unordered with
+	// LIMIT threshold+1; <=threshold hydrates in one ordered JSON_TABLE batch,
+	// >threshold falls back to the single-statement predicate form.
+	probeIDs, err := r.scanProbeIDs(ctx, plan.SelectKeyword(), plan.FromSQL, whereSQL, args, tables, sqlbuild.CountsByIDFallbackThreshold+1)
+	if err != nil {
+		return domain.SearchCountsPage{}, err
+	}
+	if len(probeIDs) == 0 {
+		if err := r.probeCountsSideTables(ctx, tables, includeWispReverseDeps, hyd); err != nil {
+			return domain.SearchCountsPage{}, err
+		}
+		return domain.SearchCountsPage{}, nil
+	}
+	orderByI := orderBySQL(filter.SortBy, filter.SortDesc, "i")
+	if len(probeIDs) <= sqlbuild.CountsByIDFallbackThreshold {
+		countsSQL, idArgs := sqlbuild.SearchCountsSQL(tables, probeIDs, "", orderByI, window.sql, includeWispReverseDeps, hyd)
+		items, err := r.scanCountsQuery(ctx, tables, countsSQL, idArgs, hyd)
+		if err != nil {
+			return domain.SearchCountsPage{}, err
+		}
+		items, hasMore, err := finishWindow(items, window)
+		if err != nil {
+			return domain.SearchCountsPage{}, err
+		}
+		return domain.SearchCountsPage{Items: items, HasMore: hasMore}, nil
+	}
+	countsSQL := sqlbuild.SearchCountsSQLWithDriver(tables, plan.SelectKeyword(), plan.FromSQL, whereSQL, orderByI, window.sql, includeWispReverseDeps, hyd)
+	items, err := r.scanCountsQuery(ctx, tables, countsSQL, args, hyd)
+	if err != nil {
+		return domain.SearchCountsPage{}, err
+	}
+	items, hasMore, err := finishWindow(items, window)
+	if err != nil {
+		return domain.SearchCountsPage{}, err
+	}
+	return domain.SearchCountsPage{Items: items, HasMore: hasMore}, nil
 }
 
-//nolint:gosec // G201: SQL fragments are built from hardcoded table names and parameterized filters.
-func (r *issueSQLRepositoryImpl) runSearchQuery(ctx context.Context, tables filterTables, whereSQL, orderBySQL, limitSQL string, args []any, includeWispReverseDeps bool, hyd sqlbuild.CountsHydration) ([]*types.IssueWithCounts, error) {
-	searchSQL, _ := sqlbuild.SearchCountsSQL(tables, nil, whereSQL, orderBySQL, limitSQL, includeWispReverseDeps, hyd)
-	return r.scanCountsQuery(ctx, tables, searchSQL, args, hyd)
+func (r *issueSQLRepositoryImpl) scanProbeIDs(ctx context.Context, selectKw, fromSQL, whereSQL string, args []any, tables filterTables, limit int) ([]string, error) {
+	//nolint:gosec // G201: SQL fragments from fixed table names and parameterized filters; limit is an int.
+	probeSQL := fmt.Sprintf(`%s%s.id FROM %s %s LIMIT %d`,
+		selectKw, tables.Main, fromSQL, whereSQL, limit)
+	rows, err := r.runner.QueryContext(ctx, probeSQL, args...)
+	if err != nil {
+		return nil, fmt.Errorf("search %s (id probe): %w", tables.Main, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var ids []string
+	seen := make(map[string]struct{})
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("search %s (id probe): scan: %w", tables.Main, err)
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("search %s (id probe): rows: %w", tables.Main, err)
+	}
+	return ids, nil
+}
+
+//nolint:gosec // G201: probe SQL is built from fixed table constants only.
+func (r *issueSQLRepositoryImpl) probeCountsSideTables(ctx context.Context, tables filterTables, includeWispReverseDeps bool, hyd sqlbuild.CountsHydration) error {
+	probeSQL := sqlbuild.CountsSideTablesProbeSQL(tables, includeWispReverseDeps, hyd)
+	rows, err := r.runner.QueryContext(ctx, probeSQL)
+	if err != nil {
+		return fmt.Errorf("search count %s: %w", tables.Main, err)
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("search count %s: rows: %w", tables.Main, err)
+	}
+	return nil
 }
 
 // scanCountsQuery runs a prebuilt counts mega-query and hydrates each row,
@@ -227,19 +344,4 @@ func (r *issueSQLRepositoryImpl) optionalTableExists(ctx context.Context, table 
 // scanIssue -> issueops.ScanIssueFrom).
 func scanReadyWorkRowWithCounts(rows *sql.Rows, hyd sqlbuild.CountsHydration) (*types.IssueWithCounts, error) {
 	return issueops.ScanReadyWorkRowWithCounts(rows, hyd)
-}
-
-// finishSearchCountsPage closes the window runFilterSearchQuery opened. It
-// rebuilds it from the same filter rather than being handed it, so the two
-// halves cannot be given different numbers. Like the plain per-table seam, it
-// establishes a Go-side sort's order before the trim (sortRowsGoSide) — the
-// counts query renders no ORDER BY for such keys, so its rows arrive
-// engine-ordered.
-func finishSearchCountsPage(items []*types.IssueWithCounts, filter types.IssueFilter) (domain.SearchCountsPage, error) {
-	sortRowsGoSide(items, func(iwc *types.IssueWithCounts) string { return iwc.Issue.ID }, filter.SortBy, filter.SortDesc)
-	trimmed, hasMore, err := finishWindow(items, searchWindowForFilter(filter))
-	if err != nil {
-		return domain.SearchCountsPage{}, err
-	}
-	return domain.SearchCountsPage{Items: trimmed, HasMore: hasMore}, nil
 }
