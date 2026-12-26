@@ -13,9 +13,10 @@ import (
 	"github.com/steveyegge/beads/internal/storage/schema"
 )
 
-// warnWorkingSetReconcileRefusal reports whether a working-set reconcile open
+// workingSetReconcileWarning reports whether a working-set reconcile open
 // (providerOptions.workingSetReconcile: bd dolt commit) may continue past err,
-// a refusal of the migration its open runs, warning on stderr when it may.
+// a refusal of the migration its open runs, and the warning it then prints
+// (attachForWorkingSetReconcile prints it, once the open does continue).
 //
 // It tolerates what server mode's lenient open tolerates for the same
 // commands (internal/storage/dolt warnLenientOpenRefusal), with the same
@@ -33,41 +34,41 @@ import (
 // readThroughRefusedMigration's reason: the parity test that enumerates
 // doltSQLProvider's method set as the capability surface would otherwise
 // demand the notifying wrapper answer a startup helper.
-func warnWorkingSetReconcileRefusal(err error, proxiedServerMode bool) bool {
+func workingSetReconcileWarning(err error, proxiedServerMode bool) (string, bool) {
 	if errors.Is(err, schema.ErrIgnoredCursorRestoreDeferred) && !schema.IsMigrationLockError(err) {
-		fmt.Fprintf(os.Stderr, "Warning: %v; continuing on the current schema with the saved cursor.\n", err)
-		return true
+		return fmt.Sprintf("Warning: %v; continuing on the current schema with the saved cursor.\n", err), true
 	}
 	var dirtyErr *schema.DirtyTablesError
 	if errors.As(err, &dirtyErr) {
-		fmt.Fprintf(os.Stderr,
+		return fmt.Sprintf(
 			"Warning: %v\n"+
 				"  Committing the working set at the current schema; when it completes,\n"+
 				"  re-run '%s'.\n",
-			dirtyErr, migrateSchemaCommand(proxiedServerMode))
-		return true
+			dirtyErr, migrateSchemaCommand(proxiedServerMode)), true
 	}
 	var consentErr *schema.MigrateConsentError
 	if errors.As(err, &consentErr) {
-		fmt.Fprint(os.Stderr, consentErr.WorkingSetWarning())
-		return true
+		return consentErr.WorkingSetWarning(), true
 	}
 	var gateErr *schema.RemoteMigrateGateError
 	if errors.As(err, &gateErr) {
 		gateErr.Proxied = proxiedServerMode
-		fmt.Fprintf(os.Stderr,
+		return fmt.Sprintf(
 			"Warning: %s"+
 				"  Working-set reconcile command: continuing on schema v%d without\n"+
 				"  migrating; the commit applies to the working set at the current schema.\n",
-			gateErr.UserMessage(), gateErr.CurrentVersion)
-		return true
+			gateErr.UserMessage(), gateErr.CurrentVersion), true
 	}
-	return false
+	return "", false
 }
 
-// migrateSchemaCommand is the migrate verb this workspace's operator runs
-// after the commit: a proxied-server workspace refuses the bare verb and
-// takes it with --force (bd-n5e58c); every other front door takes it bare.
+// migrateSchemaCommand is the migrate command this workspace's operator runs
+// after a dirty-table refusal and the commit. A proxied-server open asks the
+// shared-store gate first, so it reaches that refusal only past the gate: on a
+// database with a remote that takes --force (or the variable it stands for),
+// and on one without a remote the plain command does too, where --force is
+// accepted as well. The forced form is therefore right for both. Every other
+// front door takes the plain command.
 func migrateSchemaCommand(proxiedServerMode bool) string {
 	if proxiedServerMode {
 		return schema.SharedConsentCommandForced
@@ -77,14 +78,17 @@ func migrateSchemaCommand(proxiedServerMode bool) string {
 
 // attachForWorkingSetReconcile puts the refused attempt's session on the
 // database the commit is for, at its current schema, as the read-through of
-// a refused read does (readThroughRefusedMigration). A database that cannot
-// even be attached reports the refusal, the actionable half.
-func attachForWorkingSetReconcile(ctx context.Context, conn *sql.Conn, database string, refusal error) error {
+// a refused read does (readThroughRefusedMigration), and prints warning once
+// it is there: an attach that fails, or is retried, must not already have said
+// that the open continues. A database that cannot even be attached reports the
+// refusal, the actionable half.
+func attachForWorkingSetReconcile(ctx context.Context, conn *sql.Conn, database string, refusal error, warning string) error {
 	if err := db.NewDDLSQLRepository(conn).UseDatabase(ctx, database); err != nil {
 		if isSerializationError(err) {
 			return fmt.Errorf("uow: switching to database: %w", err)
 		}
 		return backoff.Permanent(refusal)
 	}
+	fmt.Fprint(os.Stderr, warning)
 	return nil
 }
