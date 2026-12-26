@@ -3,8 +3,10 @@ package schema
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"sort"
 	"strings"
 
@@ -92,6 +94,12 @@ func (e *DependencyRekeyConflictError) Error() string {
 // leaving the heal to ride an unrelated user commit. Refusing here instead, at
 // plan time, keeps the contract: nothing written, marker unrecorded, retried on
 // the next open once the user commits or discards the working set.
+//
+// MigrateUp asks for that refusal before its first write too
+// (dependencyRekeyBlockedTables), because by the time this runs the main
+// series has been applied and committed. What is left to refuse here is an
+// edge table another client dirtied in between, and the stores the early
+// check leaves to the later guards (refuseDirtyTablesBeforeWrites).
 func rekeyDependencyIDs(ctx context.Context, db DBConn, dirtyBefore map[string]dirtyTableState) (bool, error) {
 	plans := make([]*depPlan, 0, len(depRekeyTables))
 	for _, table := range depRekeyTables {
@@ -121,6 +129,37 @@ func rekeyDependencyIDs(ctx context.Context, db DBConn, dirtyBefore map[string]d
 		}
 	}
 	return wrote, nil
+}
+
+// dependencyRekeyBlockedTables answers, before MigrateUp writes anything, which
+// dirty edge tables rekeyDependencyIDs would refuse to rewrite after the main
+// series. named lists the tables a pending migration alters, which the caller
+// already refuses; they are skipped, and that is what makes an early plan the
+// plan the re-key will make: it is a function of the edge table's own rows, and
+// for a table outside named no pending migration changes its rows or columns.
+//
+// A plan that ends in a DependencyRekeyConflictError refuses nothing here. The
+// re-key returns that error before it weighs any dirty table, and the opens
+// that stay usable past it match on its type.
+func dependencyRekeyBlockedTables(ctx context.Context, db DBConn, dirty map[string]dirtyTableState, named []string) ([]string, error) {
+	var blocked []string
+	for _, table := range depRekeyTables {
+		if _, isDirty := dirty[table]; !isDirty || slices.Contains(named, table) {
+			continue
+		}
+		plan, err := planDependencyTableRekey(ctx, db, table)
+		if err != nil {
+			var conflictErr *DependencyRekeyConflictError
+			if errors.As(err, &conflictErr) {
+				return nil, nil
+			}
+			return nil, err
+		}
+		if plan.writes() {
+			blocked = append(blocked, table)
+		}
+	}
+	return blocked, nil
 }
 
 // depRow is one scanned edge: its current primary key, the natural identity

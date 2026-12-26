@@ -30,6 +30,13 @@ import (
 //     and 0067 alters issues: a check against the cursor as recorded would let
 //     a dirty issues table through to the late guard, after the writes.
 //
+// The dependency re-key has a dirty-table refusal of its own
+// (rekeyDependencyIDs): it runs after the main series, so on a store whose
+// only dirty table is an edge table it must rewrite, the refusal came with the
+// whole main series applied and committed. Its plan only reads, so it is asked
+// here as well (dependencyRekeyBlockedTables). The re-key itself stays where
+// it is, behind the schema migration 0050 asserts, and still plans again.
+//
 // The same guard still runs in migrateUpAfterReconcile, on the state the
 // preparations did leave: it refuses there only if that state differs from
 // the one read here (another client of a shared server writing in between).
@@ -77,12 +84,43 @@ func refuseDirtyTablesBeforeWrites(ctx context.Context, db DBConn, forkRewrites 
 	if err != nil && len(touched) == 0 {
 		return fmt.Errorf("checking dirty tables against pending ignored migrations: %w", err)
 	}
-	if len(touched) > 0 || len(touchedIgnored) > 0 {
-		tables := append(touched, touchedIgnored...)
-		sort.Strings(tables)
-		return &DirtyTablesError{Tables: slices.Compact(tables)}
+	tables := append(touched, touchedIgnored...)
+	rekeyBlocked, err := dependencyRekeyBlockedTables(ctx, db, dirty, tables)
+	// As for the ignored read above: a failed read must not mask a refusal
+	// already found.
+	if err != nil && len(tables) == 0 {
+		return fmt.Errorf("rekey dependency ids: %w", err)
 	}
-	return nil
+	tables = append(tables, rekeyBlocked...)
+	if len(tables) == 0 {
+		return nil
+	}
+	sort.Strings(tables)
+	tables = slices.Compact(tables)
+	return &DirtyTablesError{Tables: tables, StagedOnly: stagedOnlyTables(ctx, db, dirty, tables)}
+}
+
+// stagedOnlyTables returns the refused tables whose change exists only in the
+// staged set: staged, and then taken back in the working set, which reads as
+// HEAD again. `bd dolt commit` cannot clear that state (see
+// DirtyTablesError.StagedOnly), so the refusal names another step for it. It
+// only words the refusal: a table it cannot compare is left out and keeps the
+// usual advice. dolt_diff_summary leaves out a change of schema alone, so
+// dolt_schema_diff is asked too.
+func stagedOnlyTables(ctx context.Context, db DBConn, dirty map[string]dirtyTableState, tables []string) []string {
+	var stagedOnly []string
+	for _, table := range tables {
+		if !dirty[table].staged {
+			continue
+		}
+		var changes int
+		if err := db.QueryRowContext(ctx,
+			"SELECT (SELECT COUNT(*) FROM dolt_diff_summary('HEAD', 'WORKING', ?)) + (SELECT COUNT(*) FROM dolt_schema_diff('HEAD', 'WORKING', ?))",
+			table, table).Scan(&changes); err == nil && changes == 0 {
+			stagedOnly = append(stagedOnly, table)
+		}
+	}
+	return stagedOnly
 }
 
 // committableDirtyTablesAfterSeed is committableDirtyTables, less dolt_ignore,

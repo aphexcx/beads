@@ -323,6 +323,87 @@ func TestRekeyDependencyIDsIgnoresDirtyTableWithNothingToDo(t *testing.T) {
 	}
 }
 
+// TestDependencyRekeyBlockedTables pins the question MigrateUp asks before its
+// first write: the edge tables the re-key would refuse to rewrite, by the plan
+// the re-key makes, and nothing written while asking.
+func TestDependencyRekeyBlockedTables(t *testing.T) {
+	random := func() *sqlmock.Rows { return depScanRows().AddRow("random-row", "a", "t", nil, nil, "blocks") }
+	for _, tc := range []struct {
+		name  string
+		dirty []string
+		named []string
+		scan  func(sqlmock.Sqlmock)
+		want  []string
+	}{
+		{name: "nothing dirty reads nothing"},
+		{name: "a dirty table the re-key never rewrites reads nothing", dirty: []string{"issues"}},
+		{name: "a table a pending migration alters is refused already", dirty: []string{"dependencies"}, named: []string{"dependencies"}},
+		{name: "a dirty edge to re-key", dirty: []string{"dependencies"},
+			scan: func(m sqlmock.Sqlmock) { expectDepScan(m, "dependencies", random()) },
+			want: []string{"dependencies"}},
+		{name: "a dirty edge that carries its derived id", dirty: []string{"dependencies"},
+			scan: func(m sqlmock.Sqlmock) {
+				expectDepScan(m, "dependencies", depScanRows().AddRow(depid.New("a", "t"), "a", "t", nil, nil, "blocks"))
+			}},
+		{name: "a plan that ends in a conflict is the re-key's to report", dirty: []string{"dependencies"},
+			scan: func(m sqlmock.Sqlmock) {
+				expectDepScan(m, "dependencies", depScanRows().
+					AddRow("rand-b", "b", "u", nil, nil, "blocks").
+					AddRow(depid.New("b", "u"), "squatter", nil, nil, nil, "blocks"))
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, mock := newDepMock(t)
+			if tc.scan != nil {
+				tc.scan(mock)
+			}
+			dirty := make(map[string]dirtyTableState)
+			for _, table := range tc.dirty {
+				dirty[table] = dirtyTableState{}
+			}
+			got, err := dependencyRekeyBlockedTables(context.Background(), db, dirty, tc.named)
+			if err != nil {
+				t.Fatalf("dependencyRekeyBlockedTables: %v", err)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("blocked = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestDirtyTablesErrorAdvice pins the step the refusal names: the commit
+// command, except for a change that is only staged, which that command does
+// not commit.
+func TestDirtyTablesErrorAdvice(t *testing.T) {
+	const commit = "run 'bd dolt commit' to commit the working set at the current schema"
+	for _, tc := range []struct {
+		name       string
+		err        DirtyTablesError
+		wantCommit bool
+		wantReset  string
+	}{
+		{name: "in the working set", err: DirtyTablesError{Tables: []string{"events", "issues"}}, wantCommit: true},
+		{name: "only staged", err: DirtyTablesError{Tables: []string{"comments", "issues"}, StagedOnly: []string{"comments", "issues"}},
+			wantReset: "CALL DOLT_RESET('comments', 'issues')"},
+		{name: "one of each", err: DirtyTablesError{Tables: []string{"comments", "issues"}, StagedOnly: []string{"issues"}},
+			wantCommit: true, wantReset: "CALL DOLT_RESET('issues')"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := tc.err.Error()
+			if !strings.Contains(text, strings.Join(tc.err.Tables, ", ")) || !strings.HasSuffix(text, ", then re-run the migration (gastownhall/beads#4566)") {
+				t.Errorf("refusal does not name its tables and the retry:\n%s", text)
+			}
+			if got := strings.Contains(text, commit); got != tc.wantCommit {
+				t.Errorf("names the commit = %v, want %v:\n%s", got, tc.wantCommit, text)
+			}
+			if tc.wantReset == "" && strings.Contains(text, "DOLT_RESET") || !strings.Contains(text, tc.wantReset) {
+				t.Errorf("names the reset wrongly, want %q:\n%s", tc.wantReset, text)
+			}
+		})
+	}
+}
+
 // --- planner tests ---------------------------------------------------------
 
 func depIssueRow(id, issueID, target string) depRow {

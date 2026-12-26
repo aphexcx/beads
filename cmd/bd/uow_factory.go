@@ -51,8 +51,10 @@ type sqlServerUOWTopology = proxiedopen.Topology
 // say different things about an open that can only have one posture: preview
 // neither creates nor migrates, while readOnly opens normally and only changes
 // how a refused migration is handled. Preview wins, then readOnly. reconcile
-// (bd dolt commit) changes nothing about the open; it only tells events-journal
-// activation that the command writes no beads (uow.OpensForBeadWrites).
+// (bd dolt commit) opens normally too: a migration that is refused does not
+// fail the open, which warns and continues at the current schema so the commit
+// can run, and events-journal activation learns that the command writes no
+// beads (uow.OpensForBeadWrites).
 func rootProviderOptions(preview, readOnly, reconcile bool) []uow.ProviderOption {
 	switch {
 	case preview:
